@@ -1,0 +1,1292 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MetroPulse GPS — 초정밀 실시간 환승 어시스턴트</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap');
+    body {
+      font-family: 'Inter', 'Noto Sans KR', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #f1f5f9;
+      color: #0f172a;
+    }
+    .line-1 { background-color: #0052A4; color: #fff; }
+    .line-2 { background-color: #00A84D; color: #fff; }
+    .line-3 { background-color: #EF7C1C; color: #fff; }
+    .line-4 { background-color: #00A5DE; color: #fff; }
+    .line-5 { background-color: #996CAC; color: #fff; }
+    .line-6 { background-color: #CD7C2F; color: #fff; }
+    .line-7 { background-color: #747F00; color: #fff; }
+    .line-9 { background-color: #BDB092; color: #1e293b; }
+    .line-sb { background-color: #D4003B; color: #fff; }
+    .line-bd { background-color: #FABE00; color: #1e293b; }
+    .bus-blue { background-color: #2563eb; color: #fff; }
+    .bus-green { background-color: #059669; color: #fff; }
+    .walk-badge { background-color: #475569; color: #fff; }
+    .toast-enter { animation: toastSlide 0.2s ease-out forwards; }
+    @keyframes toastSlide {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .leaflet-container { font-family: inherit; z-index: 10; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Minimal Top Header -->
+  <header class="bg-slate-900 text-white sticky top-0 z-40 border-b border-slate-800">
+    <div class="max-w-5xl mx-auto px-4 py-2.5 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2">
+        <div class="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center">
+          <i data-lucide="navigation" class="w-4 h-4 text-white"></i>
+        </div>
+        <span class="font-extrabold text-sm sm:text-base tracking-tight">MetroPulse GPS</span>
+        <span id="data-source-badge" class="hidden sm:inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30">시뮬레이션</span>
+      </div>
+
+      <nav class="flex items-center gap-1 bg-slate-800 p-1 rounded-lg">
+        <button id="tab-analyzer" type="button" class="px-3 py-1 rounded-md text-xs font-bold bg-blue-600 text-white transition">경로 분석</button>
+        <button id="tab-blueprint" type="button" class="px-3 py-1 rounded-md text-xs font-semibold text-slate-300 hover:text-white transition">공공 API 현황</button>
+        <button id="tab-code" type="button" class="px-3 py-1 rounded-md text-xs font-semibold text-slate-300 hover:text-white transition">Python 코드</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="flex-1 max-w-5xl w-full mx-auto px-4 py-4 space-y-4">
+
+    <!-- ===================== TAB 1: CLEAN CORE ANALYZER ===================== -->
+    <section id="view-analyzer" class="space-y-4">
+
+      <!-- 1. Slim Service Status Bar -->
+      <div id="service-status-banner" class="rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-slate-900 text-white text-xs">
+        <div class="flex items-center gap-2 min-w-0">
+          <span id="status-dot" class="w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0 animate-pulse"></span>
+          <span id="live-clock-badge" class="font-bold whitespace-nowrap">현재 시각</span>
+          <span id="service-status-msg" class="text-slate-300 truncate">정상 운행 중</span>
+        </div>
+        <div class="flex items-center gap-1">
+          <button id="btn-clock-now" type="button" class="px-2 py-1 rounded text-[11px] font-bold bg-blue-600 text-white">현재</button>
+          <button id="btn-clock-first" type="button" class="px-2 py-1 rounded text-[11px] font-semibold bg-slate-800 text-slate-300 hover:text-white">첫차 05:30</button>
+          <button id="btn-clock-rush" type="button" class="px-2 py-1 rounded text-[11px] font-semibold bg-slate-800 text-slate-300 hover:text-white">출근 08:15</button>
+        </div>
+      </div>
+
+      <!-- 2. Clean Search Bar + Collapsible Precision Options -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 space-y-3">
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+          <div class="md:col-span-5 relative">
+            <div class="flex items-center bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 focus-within:ring-2 focus-within:ring-blue-500">
+              <span class="w-2 h-2 rounded-full bg-emerald-500 mr-2 shrink-0"></span>
+              <input id="origin-input" type="text" autocomplete="off" value="고읍남로39번길 48 (양주 광사동)" placeholder="출발 주소 · 역 입력" class="w-full bg-transparent text-sm font-bold text-slate-900 focus:outline-none" />
+              <button id="btn-my-gps" type="button" title="내 GPS 현위치" class="ml-2 text-xs font-bold text-blue-600 hover:text-blue-800 whitespace-nowrap flex items-center gap-0.5">
+                <i data-lucide="crosshair" class="w-3.5 h-3.5"></i>
+                <span>GPS</span>
+              </button>
+            </div>
+            <div id="origin-suggestions" class="hidden absolute left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg z-50 max-h-52 overflow-y-auto"></div>
+          </div>
+
+          <div class="md:col-span-1 flex justify-center">
+            <button id="btn-swap-stations" type="button" title="출발·도착 바꾸기" class="w-9 h-9 rounded-xl border border-slate-200 bg-slate-50 hover:bg-blue-50 text-slate-600 flex items-center justify-center">
+              <i data-lucide="arrow-left-right" class="w-4 h-4"></i>
+            </button>
+          </div>
+
+          <div class="md:col-span-4 relative">
+            <div class="flex items-center bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 focus-within:ring-2 focus-within:ring-blue-500">
+              <span class="w-2 h-2 rounded-full bg-rose-500 mr-2 shrink-0"></span>
+              <input id="dest-input" type="text" autocomplete="off" value="압구정 현대백화점 본점" placeholder="도착 주소 · 역 입력" class="w-full bg-transparent text-sm font-bold text-slate-900 focus:outline-none" />
+            </div>
+            <div id="dest-suggestions" class="hidden absolute left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-lg z-50 max-h-52 overflow-y-auto"></div>
+          </div>
+
+          <div class="md:col-span-2 flex gap-1.5">
+            <button id="btn-analyze-route" type="button" class="flex-1 py-2.5 px-3 rounded-xl text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white transition">분석</button>
+            <button id="btn-toggle-options" type="button" title="상세 설정 열기/닫기" class="px-2.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700">
+              <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Quick Favorites Row -->
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div id="favorites-bar" class="flex flex-wrap items-center gap-1.5"></div>
+          <div class="flex items-center gap-1.5">
+            <button id="btn-save-fav" type="button" class="text-[11px] font-semibold text-slate-500 hover:text-amber-600 flex items-center gap-1">
+              <i data-lucide="star" class="w-3.5 h-3.5"></i><span>즐겨찾기 저장</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Collapsible Precision Options Drawer (clean by default!) -->
+        <div id="options-drawer" class="hidden pt-3 border-t border-slate-100 space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+              <div class="flex justify-between font-bold text-slate-700 mb-1.5">
+                <label for="walk-speed-slider">내 보행 속도</label>
+                <span id="walk-speed-badge" class="text-blue-600">1.0x 보통</span>
+              </div>
+              <input id="walk-speed-slider" type="range" min="0.7" max="1.6" step="0.1" value="1.0" class="w-full accent-blue-600" />
+            </div>
+
+            <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+              <div class="font-bold text-slate-700 mb-1.5">배차 · TOPIS 도로</div>
+              <div class="flex gap-1 mb-1.5">
+                <button type="button" data-preset="rush" class="preset-btn flex-1 py-1 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-600">러시</button>
+                <button type="button" data-preset="normal" class="preset-btn flex-1 py-1 rounded text-[11px] font-semibold border border-indigo-600 bg-indigo-600 text-white">평시</button>
+                <button type="button" data-preset="late" class="preset-btn flex-1 py-1 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-600">휴일</button>
+              </div>
+              <div class="flex gap-1">
+                <button type="button" data-traffic="smooth" class="traffic-btn flex-1 py-1 rounded text-[11px] font-semibold border border-emerald-600 bg-emerald-600 text-white">원활</button>
+                <button type="button" data-traffic="normal" class="traffic-btn flex-1 py-1 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-600">서행</button>
+                <button type="button" data-traffic="heavy" class="traffic-btn flex-1 py-1 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-600">정체</button>
+              </div>
+            </div>
+
+            <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+              <div class="font-bold text-slate-700 mb-1.5">기상 · 승강기 · 도착역산</div>
+              <div class="flex gap-1 mb-1.5">
+                <button id="btn-toggle-weather" type="button" class="flex-1 py-1 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-700">☀️ 맑음</button>
+                <button id="btn-toggle-elevator" type="button" class="flex-1 py-1 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-700">🏃 계단</button>
+              </div>
+              <input id="target-arrival-time" type="time" aria-label="도착 목표 시각" class="w-full px-2 py-1 text-[11px] bg-white border border-slate-300 rounded-lg" />
+            </div>
+
+            <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70 flex flex-col justify-between gap-1.5">
+              <div class="font-bold text-slate-700">버스 · 시뮬레이션 제어</div>
+              <div class="flex gap-1">
+                <button id="btn-toggle-home-bus" type="button" class="flex-1 py-1 rounded text-[11px] font-bold bg-emerald-600 text-white"><span id="home-bus-toggle-label">집앞버스 ON</span></button>
+                <button id="btn-open-home-bus-modal" type="button" class="px-2 py-1 rounded text-[11px] font-semibold border border-slate-300 bg-white">설정</button>
+              </div>
+              <div class="flex gap-1">
+                <button id="btn-open-bus-modal" type="button" class="flex-1 py-1 rounded text-[11px] font-semibold border border-blue-200 bg-blue-50 text-blue-700">중간버스</button>
+                <button id="btn-toggle-live" type="button" class="px-2 py-1 rounded text-[11px] font-semibold border border-slate-300 bg-white"><span id="live-btn-label">일시정지</span></button>
+                <button id="btn-randomize" type="button" class="px-2 py-1 rounded text-[11px] font-semibold bg-slate-800 text-white">변수</button>
+              </div>
+            </div>
+          </div>
+          <p id="preset-desc" class="hidden"></p>
+          <p id="traffic-desc" class="hidden"></p>
+          <p id="env-desc" class="hidden"></p>
+        </div>
+      </div>
+
+      <!-- 3. HERO: #1 FASTEST RESULT + LIVE CO-PILOT ACTION BAR -->
+      <div class="bg-gradient-to-r from-slate-900 via-slate-900 to-blue-950 text-white rounded-2xl p-4 sm:p-5 shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div class="space-y-1.5 flex-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="copilot-phase-badge" class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-blue-600 text-white">최단 경로 실시간 코칭</span>
+            <span id="copilot-speed-badge" class="text-xs font-semibold text-cyan-300">도보 4.3 km/h</span>
+            <span id="detail-badge" class="text-[11px] text-slate-300"></span>
+          </div>
+          <h2 id="copilot-headline" class="text-lg sm:text-xl font-extrabold tracking-tight leading-snug">분석 중...</h2>
+          <p id="copilot-instruction" class="text-xs sm:text-sm text-slate-300 leading-relaxed"></p>
+          <p id="copilot-reroute-text" class="text-xs text-amber-300 font-medium pt-0.5"></p>
+        </div>
+
+        <div class="flex lg:flex-col items-center lg:items-end justify-between gap-3 border-t lg:border-t-0 lg:border-l border-slate-700/80 pt-3 lg:pt-0 lg:pl-5 shrink-0">
+          <div class="text-left lg:text-right">
+            <div id="detail-time-caption" class="text-[11px] text-slate-400">Door-to-Door 예상 소요</div>
+            <div id="detail-total-time" class="text-3xl font-extrabold text-cyan-300 tracking-tight">--분</div>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button id="btn-voice-tts" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center gap-1">
+              <i data-lucide="volume-2" class="w-3.5 h-3.5"></i>
+              <span id="tts-label">음성 OFF</span>
+            </button>
+            <button id="btn-watch-gps" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1">
+              <i data-lucide="radio" class="w-3.5 h-3.5"></i>
+              <span id="gps-watch-label">GPS 추적</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. CORE 2-COLUMN WORKSPACE: TIMELINE + RANKING (LEFT) / MAP + CHART (RIGHT) -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+        <!-- Left Column: Detailed Step Timeline + Fast Car + All Combinations Table -->
+        <div class="lg:col-span-7 space-y-4">
+          <!-- Step-by-Step Timeline -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 space-y-3">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <h3 id="detail-title" class="text-sm font-bold text-slate-900">단계별 초정밀 타임라인</h3>
+              <span id="car-door-badge" class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800">빠른환승</span>
+            </div>
+
+            <div id="detail-timeline" class="space-y-2"></div>
+
+            <!-- Compact 10-Car Strip -->
+            <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/80 space-y-2">
+              <p id="car-guide-text" class="text-xs text-slate-600 leading-relaxed"></p>
+              <div id="train-cars-strip" class="grid grid-cols-5 sm:grid-cols-10 gap-1"></div>
+            </div>
+          </div>
+
+          <!-- Exhaustive Simulation Comparison Table -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <h3 id="all-sim-title" class="text-sm font-bold text-slate-900">전체 조합 전수 비교 순위</h3>
+              <span class="text-[11px] text-slate-400">행 클릭 시 즉시 전환</span>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="border-b border-slate-200 text-slate-500">
+                    <th class="py-1.5 px-2 font-semibold">순위</th>
+                    <th class="py-1.5 px-2 font-semibold">접근</th>
+                    <th class="py-1.5 px-2 font-semibold">핵심 경로</th>
+                    <th class="py-1.5 px-2 font-semibold">상태</th>
+                    <th class="py-1.5 px-2 font-semibold text-right">총 소요</th>
+                  </tr>
+                </thead>
+                <tbody id="all-combinations-tbody" class="divide-y divide-slate-100"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Column: Interactive Map + Journey Simulator + Chart -->
+        <div class="lg:col-span-5 space-y-4">
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div class="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-slate-700">실시간 GPS 지도 (클릭 지정)</span>
+              <div class="flex gap-1">
+                <button id="map-mode-origin" type="button" class="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-600 text-white">출발지</button>
+                <button id="map-mode-dest" type="button" class="px-2 py-0.5 rounded text-[11px] font-bold bg-white border border-slate-200 text-slate-600">도착지</button>
+              </div>
+            </div>
+            <div id="transit-map" class="w-full h-[300px]"></div>
+            <div class="p-3 bg-slate-50 border-t border-slate-200 space-y-2">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-bold text-slate-700">이동 위치 시뮬레이터 (<span id="sim-progress-pct" class="text-blue-600">0%</span>)</span>
+                <button id="btn-sim-play" type="button" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px]">이동 재생</button>
+              </div>
+              <input id="sim-progress-slider" type="range" min="0" max="100" step="1" value="0" class="w-full accent-blue-600" />
+              <div id="gps-coords-display" class="text-[10px] text-slate-400 truncate"></div>
+            </div>
+          </div>
+
+          <!-- Compact Top 3 Time Breakdown Chart -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 space-y-2">
+            <h3 class="text-xs font-bold text-slate-800">Top 3 경로 시간 구성 (분)</h3>
+            <div class="relative h-48 w-full">
+              <canvas id="comparisonChart"></canvas>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Hidden compatibility containers -->
+      <div id="route-cards-grid" class="hidden"></div>
+      <div id="verdict-headline" class="hidden"></div>
+      <div id="verdict-detail" class="hidden"></div>
+      <div id="copilot-status-line" class="hidden"></div>
+    </section>
+
+    <!-- ===================== TAB 2: PUBLIC API & REDEPLOY GUIDE ===================== -->
+    <section id="view-blueprint" class="hidden space-y-4">
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
+        <div>
+          <h2 class="text-lg font-bold text-slate-900">보완 완료: 실전 공공데이터 API 연동 현황</h2>
+          <p class="text-xs sm:text-sm text-slate-600 mt-1">기존 4가지 한계(상·하행 미구분, 정류소 ID 고정, 147번·TOPIS 미연동, 50분 뒤 환승 시차)를 모두 서버 코드(`api/transit.js`)와 프론트엔드에 반영했습니다.</p>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr class="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <th class="py-2 px-3 font-semibold">구분</th>
+                <th class="py-2 px-3 font-semibold">연동 API (키 변수)</th>
+                <th class="py-2 px-3 font-semibold">보완 적용 내용</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 text-slate-700">
+              <tr>
+                <td class="py-2.5 px-3 font-bold text-violet-700">전역 경로 탐색</td>
+                <td class="py-2.5 px-3"><code class="text-xs bg-slate-100 px-1 rounded">searchPubTransPathT</code> (`ODSAY_API_KEY`)</td>
+                <td class="py-2.5 px-3">서울·경기 어느 주소든 <strong>모든 지하철·버스·복합 환승 조합 자동 탐색</strong> + 정류소 ID(`arsID`·`localStationID`) 반환</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 px-3 font-bold text-blue-700">서울 지하철</td>
+                <td class="py-2.5 px-3"><code class="text-xs bg-slate-100 px-1 rounded">realtimeStationArrival</code> (`SEOUL_OPEN_DATA_KEY`)</td>
+                <td class="py-2.5 px-3">출발→도착 위도 방향 분석으로 <strong>상행/하행(남행·북행) 방면 정확 필터링</strong> + 막차(`lstcarAt`)·운행종료 감지</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 px-3 font-bold text-emerald-700">경기 집앞 버스</td>
+                <td class="py-2.5 px-3"><code class="text-xs bg-slate-100 px-1 rounded">getBusStationAroundListv2</code> + <code class="text-xs bg-slate-100 px-1 rounded">getBusArrivalListv2</code> (`DATA_GO_KR_SERVICE_KEY`)</td>
+                <td class="py-2.5 px-3">사용자 출발 GPS(예: 고읍남로39번길 48) 반경 내 <strong>실제 가장 가까운 경기 정류소 ID 자동 탐색</strong> 후 실시간 도착(초) 조회</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 px-3 font-bold text-indigo-700">서울 147번 버스</td>
+                <td class="py-2.5 px-3"><code class="text-xs bg-slate-100 px-1 rounded">getStationByUidItem</code> (`arsId=06024`, `DATA_GO_KR_SERVICE_KEY`)</td>
+                <td class="py-2.5 px-3">제기동역·서울약령시(06024) 147번 실시간 도착(`exps1`) + 혼잡도(`brdrde_Num1`) 자동 반영</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 px-3 font-bold text-amber-700">TOPIS 도로속도</td>
+                <td class="py-2.5 px-3"><code class="text-xs bg-slate-100 px-1 rounded">TrafficInfo</code> (`SEOUL_GENERAL_API_KEY`)</td>
+                <td class="py-2.5 px-3">실시간 도로 통행속도(`prcs_spd`) 기반 원활/서행/정체 자동 판정</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 px-3 font-bold text-cyan-700">기상청 실황</td>
+                <td class="py-2.5 px-3"><code class="text-xs bg-slate-100 px-1 rounded">getUltraSrtNcst</code> (`DATA_GO_KR_SERVICE_KEY`)</td>
+                <td class="py-2.5 px-3">강수(`PTY`) 감지 시 도보 +18%, 버스 +22% 자동 지연 보정</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 px-3 font-bold text-rose-700">환승 시차 보정</td>
+                <td class="py-2.5 px-3">근거리 LIVE vs 원거리 배차예측 하이브리드</td>
+                <td class="py-2.5 px-3">지금 타는 집앞버스·출발역은 LIVE 초단위 적용, 15분 이상 뒤 환승역은 평균 배차대기(환승 5분 전 LIVE 전환)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== TAB 3: PYTHON CODE ===================== -->
+    <section id="view-code" class="hidden space-y-4">
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-base font-bold text-slate-900">로컬 실행용 Python 스크립트 (`transit_analyzer.py`)</h2>
+          <div class="flex gap-2">
+            <button id="btn-copy-code" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800">복사</button>
+            <button id="btn-download-py" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white">.py 저장</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+          <input id="input-seoul-key" type="text" placeholder="서울 열린데이터광장 인증키 (선택)" class="px-3 py-1.5 text-xs border border-slate-300 rounded-lg" />
+          <input id="input-bus-key" type="text" placeholder="공공데이터포털 서비스키 (선택)" class="px-3 py-1.5 text-xs border border-slate-300 rounded-lg" />
+        </div>
+        <pre id="python-code-block" class="bg-slate-900 text-slate-100 rounded-xl p-4 text-xs overflow-x-auto max-h-[460px] font-mono"></pre>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- First-Mile Home Bus Modal -->
+  <div id="home-bus-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-5 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
+        <h3 class="text-sm font-bold text-slate-900">집앞 → 출발역 연계 버스 설정</h3>
+        <button id="btn-close-home-bus-modal" type="button" class="text-slate-400 hover:text-slate-700"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div class="space-y-3 text-xs">
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label for="hb-stop-name" class="block font-semibold mb-1">집앞 정류장</label><input id="hb-stop-name" type="text" class="w-full px-3 py-1.5 border border-slate-300 rounded-lg" /></div>
+          <div><label for="hb-bus-no" class="block font-semibold mb-1">버스 번호</label><input id="hb-bus-no" type="text" class="w-full px-3 py-1.5 border border-slate-300 rounded-lg" /></div>
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <div><label for="hb-walk-m" class="block font-semibold mb-1">도보(m)</label><input id="hb-walk-m" type="number" class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg" /></div>
+          <div><label for="hb-ride-min" class="block font-semibold mb-1">탑승(분)</label><input id="hb-ride-min" type="number" class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg" /></div>
+          <div><label for="hb-headway-min" class="block font-semibold mb-1">배차(분)</label><input id="hb-headway-min" type="number" class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg" /></div>
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+        <button id="btn-cancel-home-bus-modal" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100">취소</button>
+        <button id="btn-apply-home-bus" type="button" class="px-4 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white">적용</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mid-Journey Custom Bus Modal -->
+  <div id="bus-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-5 space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
+        <h3 class="text-sm font-bold text-slate-900">중간 지하철+버스 환승 대안</h3>
+        <button id="btn-close-bus-modal" type="button" class="text-slate-400 hover:text-slate-700"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div class="space-y-3 text-xs">
+        <div><label for="custom-bus-station" class="block font-semibold mb-1">환승 지하철역</label><input id="custom-bus-station" type="text" class="w-full px-3 py-1.5 border border-slate-300 rounded-lg" /></div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label for="custom-bus-no" class="block font-semibold mb-1">버스 번호</label><input id="custom-bus-no" type="text" class="w-full px-3 py-1.5 border border-slate-300 rounded-lg" /></div>
+          <div><label for="custom-bus-headway" class="block font-semibold mb-1">배차(분)</label><input id="custom-bus-headway" type="number" value="7" class="w-full px-3 py-1.5 border border-slate-300 rounded-lg" /></div>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div><label for="custom-bus-ride" class="block font-semibold mb-1">탑승(분)</label><input id="custom-bus-ride" type="number" value="22" class="w-full px-3 py-1.5 border border-slate-300 rounded-lg" /></div>
+          <div><label for="custom-bus-walk" class="block font-semibold mb-1">정류장 도보(초)</label><input id="custom-bus-walk" type="number" value="180" class="w-full px-3 py-1.5 border border-slate-300 rounded-lg" /></div>
+        </div>
+      </div>
+      <div class="flex justify-between pt-2 border-t border-slate-100">
+        <button id="btn-reset-bus-custom" type="button" class="text-xs font-semibold text-slate-500 hover:text-rose-600">자동 복원</button>
+        <div class="flex gap-2">
+          <button id="btn-cancel-bus-modal" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100">취소</button>
+          <button id="btn-apply-bus-custom" type="button" class="px-4 py-1.5 rounded-lg text-xs font-bold bg-blue-600 text-white">적용</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 space-y-2 pointer-events-none"></div>
+
+  <script>
+    // =========================================================================
+    // 1. VERIFIED STATIONS, PLACES, TRANSFER DB & GRAPH
+    // =========================================================================
+    const STATION_COORDS = {
+      '덕정': [37.84444, 127.06139], '덕계': [37.81889, 127.05639], '양주': [37.77444, 127.04472],
+      '의정부': [37.73786, 127.04603], '도봉산': [37.68961, 127.04636], '창동': [37.65250, 127.04694],
+      '석계': [37.61496, 127.06596], '청량리': [37.58059, 127.04823], '제기동': [37.57839, 127.03464],
+      '동묘앞': [37.57328, 127.01665], '동대문': [37.57056, 127.00833], '종로3가': [37.57000, 126.99167],
+      '혜화': [37.58209, 127.00191], '동대문역사문화공원': [37.56528, 127.01664], '충무로': [37.56131, 126.99450],
+      '서울역': [37.55688, 126.97258], '공덕': [37.54250, 126.95206], '홍대입구': [37.55770, 126.92658],
+      '여의도': [37.52173, 126.92428], '왕십리': [37.56197, 127.03722], '신당': [37.56608, 127.01618],
+      '청구': [37.55983, 127.01354], '약수': [37.55411, 127.01026], '압구정': [37.52742, 127.02833],
+      '신사': [37.51621, 127.01975], '고속터미널': [37.50601, 127.00430], '신논현': [37.50473, 127.02539],
+      '강남': [37.49793, 127.02758], '역삼': [37.50079, 127.03689], '선정릉': [37.51027, 127.04387],
+      '종합운동장': [37.51156, 127.07697], '잠실': [37.51333, 127.10028], '이수': [37.48668, 126.98185]
+    };
+
+    const PLACE_PRESETS = [
+      { name: '고읍남로39번길 48 (양주 광사동)', lat: 37.79120, lng: 127.07480, cat: '고읍지구' },
+      { name: '양주시청 (양주동)', lat: 37.78520, lng: 127.04570, cat: '양주' },
+      { name: '압구정 현대백화점 본점', lat: 37.52730, lng: 127.02750, cat: '압구정' },
+      { name: '의정부 신세계백화점', lat: 37.73850, lng: 127.04680, cat: '의정부' },
+      { name: '동대문 디자인플라자(DDP)', lat: 37.56650, lng: 127.00920, cat: '동대문' },
+      { name: '강남역 교보타워 사거리', lat: 37.50380, lng: 127.02450, cat: '강남' },
+      { name: '여의도 금융가 (IFC몰)', lat: 37.52510, lng: 126.92550, cat: '여의도' },
+      { name: '홍대입구 걷고싶은거리', lat: 37.55650, lng: 126.92400, cat: '홍대' }
+    ];
+
+    const LINE_META = {
+      '1호선':    { badge: 'line-1',  color: '#0052A4', short: '1호선',  headwayKey: 'line1' },
+      '2호선':    { badge: 'line-2',  color: '#00A84D', short: '2호선',  headwayKey: 'line2' },
+      '3호선':    { badge: 'line-3',  color: '#EF7C1C', short: '3호선',  headwayKey: 'line3' },
+      '4호선':    { badge: 'line-4',  color: '#00A5DE', short: '4호선',  headwayKey: 'line4' },
+      '5호선':    { badge: 'line-5',  color: '#996CAC', short: '5호선',  headwayKey: 'line5' },
+      '6호선':    { badge: 'line-6',  color: '#CD7C2F', short: '6호선',  headwayKey: 'line6' },
+      '7호선':    { badge: 'line-7',  color: '#747F00', short: '7호선',  headwayKey: 'line7' },
+      '9호선':    { badge: 'line-9',  color: '#BDB092', short: '9호선',  headwayKey: 'line9' },
+      '신분당선': { badge: 'line-sb', color: '#D4003B', short: '신분당', headwayKey: 'lineSB' },
+      '수인분당': { badge: 'line-bd', color: '#FABE00', short: '수인분당', headwayKey: 'lineBD' }
+    };
+
+    const LINE_SEQUENCES = {
+      '1호선': [{s:'덕정',t:0,st:0},{s:'덕계',t:210,st:1},{s:'양주',t:300,st:1},{s:'의정부',t:420,st:3},{s:'도봉산',t:510,st:3},{s:'창동',t:390,st:3},{s:'석계',t:600,st:4},{s:'청량리',t:540,st:4},{s:'제기동',t:120,st:1},{s:'동묘앞',t:240,st:2},{s:'동대문',t:90,st:1},{s:'종로3가',t:240,st:2},{s:'서울역',t:420,st:3}],
+      '2호선': [{s:'동대문역사문화공원',t:0,st:0},{s:'신당',t:120,st:1},{s:'왕십리',t:240,st:2},{s:'잠실',t:900,st:7},{s:'종합운동장',t:240,st:2},{s:'역삼',t:450,st:3},{s:'강남',t:120,st:1},{s:'홍대입구',t:1920,st:16}],
+      '3호선': [{s:'종로3가',t:0,st:0},{s:'충무로',t:180,st:2},{s:'약수',t:210,st:2},{s:'압구정',t:330,st:3},{s:'신사',t:150,st:1},{s:'고속터미널',t:240,st:2}],
+      '4호선': [{s:'창동',t:0,st:0},{s:'혜화',t:1020,st:8},{s:'동대문',t:150,st:1},{s:'동대문역사문화공원',t:120,st:1},{s:'충무로',t:120,st:1},{s:'서울역',t:350,st:3},{s:'이수',t:870,st:6}],
+      '5호선': [{s:'여의도',t:0,st:0},{s:'공덕',t:360,st:3},{s:'종로3가',t:570,st:4},{s:'동대문역사문화공원',t:240,st:2},{s:'청구',t:120,st:1},{s:'왕십리',t:240,st:2}],
+      '6호선': [{s:'공덕',t:0,st:0},{s:'약수',t:840,st:7},{s:'청구',t:120,st:1},{s:'신당',t:120,st:1},{s:'동묘앞',t:120,st:1},{s:'석계',t:600,st:5}],
+      '7호선': [{s:'도봉산',t:0,st:0},{s:'고속터미널',t:2520,st:20},{s:'이수',t:300,st:2}],
+      '9호선': [{s:'여의도',t:0,st:0},{s:'고속터미널',t:960,st:7},{s:'신논현',t:240,st:2},{s:'선정릉',t:300,st:2},{s:'종합운동장',t:360,st:3}],
+      '신분당선': [{s:'신사',t:0,st:0},{s:'신논현',t:240,st:2},{s:'강남',t:120,st:1}],
+      '수인분당': [{s:'청량리',t:0,st:0},{s:'왕십리',t:240,st:1},{s:'선정릉',t:660,st:4}]
+    };
+
+    const TRANSFER_HUB_DB = {
+      '동대문|1호선|4호선': { dist: 194, sec: 162, car: 1, door: '1-3칸', tip: '1호선(인천/신창 방면) 맨 앞칸 1-3 출입문이 4호선 환승통로 최단(194m)입니다.' },
+      '충무로|3호선|4호선': { dist: 25,  sec: 45,  car: 5, door: '오른쪽 문', tip: '4호선 오른쪽 문 하차 후 계단 1회 하행으로 3호선 바로 연결됩니다.' },
+      '종로3가|1호선|3호선': { dist: 118, sec: 98,  car: 5, door: '왼쪽 문', tip: '1·3호선 모두 왼쪽 문 열림, 118m(1분 38초) 짧은 환승입니다.' },
+      '석계|1호선|6호선': { dist: 130, sec: 108, car: 4, door: '4-4칸', tip: '1호선 하차 후 에스컬레이터 하행으로 6호선 바로 연결됩니다.' },
+      '약수|3호선|6호선': { dist: 110, sec: 92,  car: 6, door: '6-1칸', tip: '6호선↔3호선 계단 연결 환승 구간(110m)입니다.' },
+      '동대문역사문화공원|2호선|4호선': { dist: 45, sec: 38, car: 8, door: '8-3칸', tip: '45m(38초) 초단거리 개념환승입니다.' },
+      '고속터미널|7호선|9호선': { dist: 314, sec: 262, car: 4, door: '4-2칸', tip: '314m(4분 22초) 장거리 환승 구간입니다.' }
+    };
+
+    const BUS_CORRIDORS = [
+      { busNo: '147번', toStations: ['압구정', '역삼', '강남', '신사'], boardStation: '제기동', boardStopName: '제기동역·서울약령시(06024)', alightStopName: '압구정역 4번출구(23105)', walkSec: 180, distM: 210, baseRideSec: 1320, headwaySec: 420, stops: 14, note: '동호대교 직통 (서울 147번 API 연동)' },
+      { busNo: '140번', toStations: ['충무로', '신사', '강남'], boardStation: '도봉산', boardStopName: '도봉산역광역환승센터', alightStopName: '신사·강남 중앙차로', walkSec: 150, distM: 180, baseRideSec: 2100, headwaySec: 390, stops: 20, note: '남산1호터널·한남대교 직통' },
+      { busNo: '143번', toStations: ['고속터미널', '압구정', '신사'], boardStation: '종로3가', boardStopName: '종로3가·종묘 앞', alightStopName: '압구정·고속터미널', walkSec: 160, distM: 190, baseRideSec: 1500, headwaySec: 360, stops: 15, note: '남산3호터널·반포대교 직통' }
+    ];
+
+    const PRESETS = {
+      rush:   { crowdPenalty: 25, headways: { line1: 360, line2: 180, line3: 210, line4: 180, line5: 210, line6: 240, line7: 210, line9: 210, lineSB: 240, lineBD: 240, bus: 360 } },
+      normal: { crowdPenalty: 0,  headways: { line1: 600, line2: 270, line3: 300, line4: 300, line5: 330, line6: 360, line7: 300, line9: 300, lineSB: 360, lineBD: 360, bus: 420 } },
+      late:   { crowdPenalty: 0,  headways: { line1: 840, line2: 420, line3: 480, line4: 480, line5: 480, line6: 540, line7: 480, line9: 480, lineSB: 540, lineBD: 540, bus: 540 } }
+    };
+
+    const TRAFFIC_MODES = {
+      smooth: { label: '원활', multiplier: 1.0 },
+      normal: { label: '서행', multiplier: 1.23 },
+      heavy:  { label: '정체', multiplier: 1.58 }
+    };
+
+    const ALL_STATIONS_MAP = {};
+    const GRAPH = {};
+    function getTransferInfo(st, a, b) {
+      return TRANSFER_HUB_DB[`${st}|${a}|${b}`] || TRANSFER_HUB_DB[`${st}|${b}|${a}`]
+        || { dist: 120, sec: 100, car: 5, door: '5-2칸', tip: `${st}역 ${a}→${b} 환승 통로 (평균 120m)` };
+    }
+    Object.entries(LINE_SEQUENCES).forEach(([line, seq]) => {
+      seq.forEach((item, i) => {
+        if (!ALL_STATIONS_MAP[item.s]) ALL_STATIONS_MAP[item.s] = new Set();
+        ALL_STATIONS_MAP[item.s].add(line);
+        const id = `${item.s}|${line}`;
+        if (!GRAPH[id]) GRAPH[id] = [];
+        if (i > 0) {
+          const prev = `${seq[i - 1].s}|${line}`;
+          if (!GRAPH[prev]) GRAPH[prev] = [];
+          GRAPH[prev].push({ to: id, sec: item.t, stops: item.st, isTransfer: false });
+          GRAPH[id].push({ to: prev, sec: item.t, stops: item.st, isTransfer: false });
+        }
+      });
+    });
+    Object.entries(ALL_STATIONS_MAP).forEach(([st, set]) => {
+      const ls = Array.from(set);
+      for (let i = 0; i < ls.length; i++) {
+        for (let j = i + 1; j < ls.length; j++) {
+          const info = getTransferInfo(st, ls[i], ls[j]);
+          GRAPH[`${st}|${ls[i]}`].push({ to: `${st}|${ls[j]}`, sec: info.sec, stops: 0, isTransfer: true, transferInfo: info });
+          GRAPH[`${st}|${ls[j]}`].push({ to: `${st}|${ls[i]}`, sec: info.sec, stops: 0, isTransfer: true, transferInfo: info });
+        }
+      }
+    });
+
+    function haversineMeters(lat1, lng1, lat2, lng2) {
+      const R = 6371000, rad = (d) => d * Math.PI / 180;
+      const a = Math.sin(rad(lat2 - lat1) / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(rad(lng2 - lng1) / 2) ** 2;
+      return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+    }
+    function findNearestStations(lat, lng, count = 2) {
+      return Object.entries(STATION_COORDS).map(([name, [sLat, sLng]]) => {
+        const distM = haversineMeters(lat, lng, sLat, sLng);
+        return { name, distM, lat: sLat, lng: sLng, walkDistM: Math.max(40, Math.round(distM * 1.25)) };
+      }).sort((a, b) => a.distM - b.distM).slice(0, count);
+    }
+
+    function findSubwayPath(originSt, destSt, opts = {}) {
+      const { transferPenalty = 160, avoidStation = null, preferLine = null } = opts;
+      if (!ALL_STATIONS_MAP[originSt] || !ALL_STATIONS_MAP[destSt] || originSt === destSt) return null;
+      const dist = {}, prev = {}, pq = [];
+      ALL_STATIONS_MAP[originSt].forEach((l) => { dist[`${originSt}|${l}`] = 0; pq.push({ id: `${originSt}|${l}`, cost: 0 }); });
+      while (pq.length) {
+        pq.sort((a, b) => a.cost - b.cost);
+        const { id, cost } = pq.shift();
+        if (cost > dist[id]) continue;
+        if (id.split('|')[0] === destSt) {
+          const raw = [];
+          let cur = id;
+          while (cur) { raw.unshift({ node: cur, edge: prev[cur]?.edge || null }); cur = prev[cur]?.from || null; }
+          const segs = [];
+          let ride = null;
+          for (let i = 1; i < raw.length; i++) {
+            const [pS, pL] = raw[i - 1].node.split('|'), [cS, cL] = raw[i].node.split('|'), e = raw[i].edge;
+            if (e.isTransfer) {
+              if (ride) { segs.push(ride); ride = null; }
+              const info = e.transferInfo;
+              segs.push({ kind: 'transfer', station: `${cS}역 (${pL}→${cL})`, stationName: cS, coords: STATION_COORDS[cS], distanceM: info.dist, baseWalkSec: info.sec, targetLineKey: LINE_META[cL]?.headwayKey || 'line3', arrivalSlotKey: `${cS}_${cL}`, fastCar: info.car, fastDoor: info.door, fastTip: info.tip });
+            } else {
+              if (!ride) ride = { kind: 'ride', line: cL, lineKey: LINE_META[cL]?.headwayKey || 'line1', color: LINE_META[cL]?.color || '#0052A4', badgeClass: LINE_META[cL]?.badge || 'line-1', badgeText: LINE_META[cL]?.short || cL, from: `${pS}역`, to: `${cS}역`, stationPath: [pS, cS], stops: e.stops, rideSec: e.sec, note: `${cL} 직통` };
+              else { ride.to = `${cS}역`; ride.stationPath.push(cS); ride.stops += e.stops; ride.rideSec += e.sec; }
+            }
+          }
+          if (ride) segs.push(ride);
+          return segs;
+        }
+        for (const e of (GRAPH[id] || [])) {
+          const [nS, nL] = e.to.split('|');
+          if (avoidStation && e.isTransfer && nS === avoidStation) continue;
+          let w = e.sec + (e.isTransfer ? transferPenalty : 0);
+          if (preferLine && nL === preferLine) w *= 0.85;
+          if (dist[e.to] === undefined || cost + w < dist[e.to]) { dist[e.to] = cost + w; prev[e.to] = { from: id, edge: e }; pq.push({ id: e.to, cost: cost + w }); }
+        }
+      }
+      return null;
+    }
+
+    // =========================================================================
+    // 2. STATE & OPERATIONAL STATUS
+    // =========================================================================
+    const DEFAULT_FAVS = [
+      { label: '고읍남로 → 압구정', oName: '고읍남로39번길 48 (양주 광사동)', oLat: 37.79120, oLng: 127.07480, dName: '압구정 현대백화점 본점', dLat: 37.52730, dLng: 127.02750 },
+      { label: '양주시청 → 압구정', oName: '양주시청 (양주동)', oLat: 37.78520, oLng: 127.04570, dName: '압구정 현대백화점 본점', dLat: 37.52730, dLng: 127.02750 },
+      { label: '의정부 → 강남', oName: '의정부 신세계백화점', oLat: 37.73850, oLng: 127.04680, dName: '강남역 교보타워 사거리', dLat: 37.50380, dLng: 127.02450 }
+    ];
+    function loadFavorites() {
+      try { const r = JSON.parse(localStorage.getItem('metropulse_v3_favs') || 'null'); if (Array.isArray(r) && r.length) return r; } catch (e) {}
+      return [...DEFAULT_FAVS];
+    }
+    function saveFavorites(f) { try { localStorage.setItem('metropulse_v3_favs', JSON.stringify(f)); } catch (e) {} }
+
+    const state = {
+      activeTab: 'analyzer',
+      originPlace: { name: '고읍남로39번길 48 (양주 광사동)', lat: 37.79120, lng: 127.07480 },
+      destPlace:   { name: '압구정 현대백화점 본점', lat: 37.52730, lng: 127.02750 },
+      mapClickMode: 'origin',
+      clockMode: 'now',
+      targetArrivalTime: '',
+      selectedRouteId: 'routeA',
+      walkSpeed: 1.0,
+      preset: 'normal',
+      traffic: 'smooth',
+      isRaining: false,
+      useElevator: false,
+      useHomeBus: true,
+      homeBus: { stopName: '고읍남로 인근 정류장', busNo: '80번', walkToStopM: 150, rideMin: 11, headwayMin: 12 },
+      customBus: null,
+      isLiveRunning: true,
+      isSimPlaying: false,
+      simProgress: 0,
+      voiceEnabled: false,
+      lastSpokenKey: '',
+      gpsWatchId: null,
+      liveUserGps: null,
+      liveApiConnected: false,
+      odsayConnected: false,
+      odsayRoutes: null,
+      apiServiceStatus: null,
+      liveDetectedStopName: null,
+      routes: [],
+      arrivals: {},
+      favorites: loadFavorites(),
+      apiKeys: { seoul: '', bus: '' }
+    };
+
+    let comparisonChart = null, liveIntervalId = null, simIntervalId = null, leafletMap = null;
+    let mapLayers = { polylines: [], markers: [], userMarker: null };
+
+    function getOperationalContext() {
+      const now = new Date();
+      let hour = now.getHours(), min = now.getMinutes(), day = now.getDay(), isSim = false;
+      if (state.clockMode === 'first') { hour = 5; min = 30; isSim = true; }
+      else if (state.clockMode === 'rush') { hour = 8; min = 15; day = 1; isSim = true; }
+      const dayNames = ['일', '월', '화', '수', '목', '금', '토'];
+      const isWeekend = day === 0 || day === 6;
+      const totalMin = hour * 60 + min;
+      const hhmm = `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+      let status = 'RUNNING';
+      if (state.apiServiceStatus === 'SUSPENDED' || (totalMin >= 60 && totalMin < 330) || (isWeekend && totalMin < 330)) status = 'SUSPENDED';
+      else if ((!isWeekend && (totalMin >= 1410 || totalMin < 60)) || (isWeekend && totalMin >= 1380)) status = 'LAST_TRAIN';
+      const msg = status === 'SUSPENDED'
+        ? `전철·일반버스 운행 종료 (첫차 05:30 · 심야 직통 대안 추천)`
+        : status === 'LAST_TRAIN'
+          ? `막차 임박 시간대 — 환승 여유 30초 이상 경로 권장`
+          : `정상 운행 중${state.liveDetectedStopName ? ` · 주변 정류소(${state.liveDetectedStopName}) 자동 연동` : ''}`;
+      return { hour, min, totalMin, dayLabel: dayNames[day], hhmm, status, msg, isSim };
+    }
+
+    // =========================================================================
+    // 3. EXHAUSTIVE COMBINATION GENERATOR + TIME-SHIFT HYBRID EVALUATOR
+    // =========================================================================
+    function formatMinSec(sec) {
+      const s = Math.max(0, Math.round(sec)), m = Math.floor(s / 60), r = s % 60;
+      if (m === 0) return `${r}초`;
+      return r === 0 ? `${m}분` : `${m}분 ${r}초`;
+    }
+    function addClockMin(baseTotalMin, addSec) {
+      const t = (baseTotalMin + Math.ceil(addSec / 60)) % 1440;
+      return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+    }
+
+    function buildDoorToDoor(coreSegs, oNear, dNear, accessMode) {
+      const segs = [];
+      const firstLine = coreSegs.find((x) => x.kind === 'ride')?.line || '1호선';
+      if (accessMode === 'homeBus') {
+        const hb = state.homeBus;
+        const mLat = state.originPlace.lat + (oNear.lat - state.originPlace.lat) * 0.12;
+        const mLng = state.originPlace.lng + (oNear.lng - state.originPlace.lng) * 0.12;
+        segs.push({ kind: 'transfer', isImmediateLive: true, station: `${hb.stopName} (${hb.busNo} 승차)`, stationName: hb.stopName, coords: [mLat, mLng], distanceM: hb.walkToStopM, baseWalkSec: Math.round(hb.walkToStopM / 1.2), targetLineKey: 'bus', customHeadwaySec: hb.headwayMin * 60, arrivalSlotKey: `homebus_${hb.busNo}`, fastCar: 1, fastDoor: '앞문', fastTip: `집에서 ${hb.walkToStopM}m 도보 → ${hb.busNo} 탑승` });
+        segs.push({ kind: 'ride', line: hb.busNo, lineKey: 'bus', color: '#059669', badgeClass: 'bus-green', badgeText: hb.busNo, from: hb.stopName, to: `${oNear.name}역`, customCoords: [[mLat, mLng], [oNear.lat, oNear.lng]], stops: Math.max(2, Math.round(hb.rideMin / 1.6)), rideSec: hb.rideMin * 60, note: `집앞 연계 버스 (배차 ${hb.headwayMin}분)` });
+        segs.push({ kind: 'transfer', isImmediateLive: true, station: `${oNear.name}역 → ${firstLine} 승강장`, stationName: oNear.name, coords: [oNear.lat, oNear.lng], distanceM: 130, baseWalkSec: 110, targetLineKey: LINE_META[firstLine]?.headwayKey || 'line1', arrivalSlotKey: `${oNear.name}_${firstLine}`, fastCar: 1, fastDoor: '1-3칸', fastTip: `${oNear.name}역 하차 후 ${firstLine} 승강장 진입` });
+      } else {
+        segs.push({ kind: 'walk', phase: 'first', from: state.originPlace.name, to: `${oNear.name}역`, distanceM: oNear.walkDistM, baseWalkSec: Math.round(oNear.walkDistM / 1.2), fromCoords: [state.originPlace.lat, state.originPlace.lng], toCoords: [oNear.lat, oNear.lng], note: `출발역 도보 접근 (${oNear.walkDistM}m)` });
+      }
+      segs.push(...coreSegs);
+      segs.push({ kind: 'walk', phase: 'last', from: `${dNear.name}역`, to: state.destPlace.name, distanceM: dNear.walkDistM, baseWalkSec: Math.round(dNear.walkDistM / 1.2), fromCoords: [dNear.lat, dNear.lng], toCoords: [state.destPlace.lat, state.destPlace.lng], note: `하차 후 목적지 도보 (${dNear.walkDistM}m)` });
+      return segs;
+    }
+
+    function generateAllRoutes() {
+      const oNears = findNearestStations(state.originPlace.lat, state.originPlace.lng, 2);
+      const oNear = oNears[0], dNear = findNearestStations(state.destPlace.lat, state.destPlace.lng, 1)[0];
+      const oSt = oNear.name, dSt = dNear.name;
+      const list = [], seen = new Set();
+
+      const addCore = (label, segs) => {
+        if (!segs || !segs.length) return;
+        const sig = segs.map((x) => x.kind === 'ride' ? `${x.line}:${x.from}-${x.to}` : `T:${x.stationName}`).join('|');
+        if (seen.has(sig)) return;
+        seen.add(sig);
+        cores.push({ label, segs });
+      };
+
+      const cores = [];
+      if (oSt !== dSt) {
+        addCore('최단 지하철', findSubwayPath(oSt, dSt, { transferPenalty: 120 }));
+        addCore('최소 환승', findSubwayPath(oSt, dSt, { transferPenalty: 900 }));
+        if (oSt === '양주' && dSt === '압구정') {
+          const p1 = findSubwayPath('양주', '동대문', { transferPenalty: 500 });
+          const p2 = findSubwayPath('동대문', '충무로', { preferLine: '4호선', transferPenalty: 500 });
+          const p3 = findSubwayPath('충무로', '압구정', { preferLine: '3호선', transferPenalty: 500 });
+          if (p1 && p2 && p3) {
+            const t1 = getTransferInfo('동대문', '1호선', '4호선'), t2 = getTransferInfo('충무로', '4호선', '3호선');
+            addCore('1→동대문(4)→충무로(3)', [...p1, { kind: 'transfer', station: '동대문역 (1→4호선)', stationName: '동대문', coords: STATION_COORDS['동대문'], distanceM: t1.dist, baseWalkSec: t1.sec, targetLineKey: 'line4', arrivalSlotKey: '동대문_4호선', fastCar: t1.car, fastDoor: t1.door, fastTip: t1.tip }, ...p2, { kind: 'transfer', station: '충무로역 (4→3호선)', stationName: '충무로', coords: STATION_COORDS['충무로'], distanceM: t2.dist, baseWalkSec: t2.sec, targetLineKey: 'line3', arrivalSlotKey: '충무로_3호선', fastCar: t2.car, fastDoor: t2.door, fastTip: t2.tip }, ...p3]);
+          }
+        }
+        // Bus hybrid (custom or 147/140/143)
+        if (state.customBus && ALL_STATIONS_MAP[state.customBus.station]) {
+          const cb = state.customBus, sub = oSt === cb.station ? [] : findSubwayPath(oSt, cb.station, { transferPenalty: 180 });
+          if (sub !== null) addCore(`지하철+${cb.busNo}`, [...sub, { kind: 'transfer', station: `${cb.station}→${cb.busNo}`, stationName: cb.station, coords: STATION_COORDS[cb.station], distanceM: Math.round(cb.walkSec * 1.15), baseWalkSec: cb.walkSec, targetLineKey: 'bus', customHeadwaySec: cb.headwayMin * 60, arrivalSlotKey: `bus_${cb.busNo}`, fastCar: 5, fastDoor: '출구칸', fastTip: `${cb.station}역 하차 후 ${cb.busNo} 승차` }, { kind: 'ride', line: cb.busNo, lineKey: 'bus', color: '#2563eb', badgeClass: 'bus-blue', badgeText: cb.busNo, from: `${cb.station}역`, to: `${dSt}역`, stationPath: [cb.station, dSt], stops: 10, rideSec: cb.rideMin * 60, note: '커스텀 버스' }]);
+        } else {
+          const m = BUS_CORRIDORS.find((c) => c.toStations.includes(dSt) && (oSt === c.boardStation || findSubwayPath(oSt, c.boardStation, { transferPenalty: 180 })));
+          if (m) {
+            const sub = oSt === m.boardStation ? [] : findSubwayPath(oSt, m.boardStation, { transferPenalty: 180 });
+            addCore(`지하철+${m.busNo}`, [...sub, { kind: 'transfer', station: `${m.boardStation}→${m.busNo}`, stationName: m.boardStation, coords: STATION_COORDS[m.boardStation], distanceM: m.distM, baseWalkSec: m.walkSec, targetLineKey: 'bus', customHeadwaySec: m.headwaySec, arrivalSlotKey: `bus_${m.busNo}`, fastCar: 6, fastDoor: '출구칸', fastTip: `${m.boardStopName}에서 ${m.busNo} 승차` }, { kind: 'ride', line: m.busNo, lineKey: 'bus', color: '#2563eb', badgeClass: 'bus-blue', badgeText: m.busNo, from: m.boardStopName, to: m.alightStopName, stationPath: [m.boardStation, dSt], stops: m.stops, rideSec: m.baseRideSec, note: m.note }]);
+          }
+        }
+      }
+
+      const accList = state.useHomeBus && oNear.walkDistM >= 350
+        ? [{ mode: 'homeBus', label: `집앞 ${state.homeBus.busNo}` }, { mode: 'walk', label: `${oNear.name}역 도보` }]
+        : [{ mode: 'walk', label: `${oNear.name}역 도보` }];
+
+      let idx = 0;
+      const ids = ['routeA', 'routeB', 'routeC', 'routeD', 'routeE', 'routeF', 'routeG', 'routeH'];
+      cores.forEach((c) => {
+        accList.forEach((a) => {
+          if (a.mode === 'walk' && oNear.walkDistM > 1500 && c !== cores[0]) return;
+          const segs = buildDoorToDoor(c.segs, oNear, dNear, a.mode);
+          const rides = segs.filter((x) => x.kind === 'ride');
+          const transfers = segs.filter((x) => x.kind === 'transfer');
+          const firstT = transfers.find((t) => !t.isImmediateLive) || transfers[0];
+          list.push({
+            id: ids[idx++] || `r_${idx}`,
+            shortName: `${c.label}`,
+            accessLabel: a.label,
+            title: rides.map((r, i) => i === 0 ? r.badgeText : `${r.from.replace('역', '')}(${r.badgeText})`).join(' → '),
+            transferCount: transfers.length,
+            recommendedCar: firstT ? firstT.fastCar : 5,
+            recommendedDoor: firstT ? firstT.fastDoor : '중앙칸',
+            doorSide: firstT ? `${firstT.stationName} 빠른환승 ${firstT.fastDoor}` : '직통',
+            carGuide: firstT ? `${firstT.fastTip}` : '별도 환승 없음',
+            segments: segs
+          });
+        });
+      });
+
+      if (getOperationalContext().status === 'SUSPENDED') {
+        const km = Math.max(1.5, +((haversineMeters(state.originPlace.lat, state.originPlace.lng, state.destPlace.lat, state.destPlace.lng) * 1.28) / 1000).toFixed(1));
+        const sec = Math.round((km / 42) * 3600), fare = Math.round((4800 + km * 1350) / 100) * 100;
+        list.unshift({
+          id: 'route_night_taxi', isNightOnlyDirect: true, shortName: '심야 즉시 택시', accessLabel: '지금 바로',
+          title: `심야 택시 직통 (${km}km · 약 ${fare.toLocaleString()}원)`, transferCount: 0, recommendedCar: 1, recommendedDoor: '즉시 호출',
+          doorSide: `예상 약 ${fare.toLocaleString()}원`, carGuide: `운행 종료 시간대 즉시 이동 대안입니다.`,
+          segments: [{ kind: 'ride', line: '심야택시', lineKey: 'taxi', color: '#f59e0b', badgeClass: 'bg-amber-500 text-white', badgeText: '심야택시', from: state.originPlace.name, to: state.destPlace.name, customCoords: [[state.originPlace.lat, state.originPlace.lng], [state.destPlace.lat, state.destPlace.lng]], stops: 1, rideSec: sec, note: `약 ${km}km · 예상 요금 ${fare.toLocaleString()}원` }]
+        });
+      }
+
+      list.forEach((r) => r.segments.forEach((seg) => {
+        if (seg.kind === 'transfer' && state.arrivals[seg.arrivalSlotKey] === undefined) state.arrivals[seg.arrivalSlotKey] = seg.baseWalkSec + 30;
+      }));
+      return list;
+    }
+
+    function evaluateRoute(route) {
+      const p = PRESETS[state.preset], t = TRAFFIC_MODES[state.traffic], op = getOperationalContext();
+      const rainW = state.isRaining ? 1.18 : 1.0, rainB = state.isRaining ? 1.22 : 1.0, elev = state.useElevator ? 1.35 : 1.0;
+      let totalRideSec = 0, totalWalkSec = 0, totalWaitSec = 0, elapsedSoFar = 0, missedCount = 0, tightCount = 0;
+
+      const evaluatedSegments = route.segments.map((seg) => {
+        if (seg.kind === 'walk') {
+          const w = Math.round((seg.baseWalkSec / state.walkSpeed) * rainW);
+          totalWalkSec += w; elapsedSoFar += w;
+          return { ...seg, effectiveWalkSec: w };
+        }
+        if (seg.kind === 'ride') {
+          const r = seg.lineKey === 'bus' ? Math.round(seg.rideSec * t.multiplier * rainB) : seg.rideSec;
+          totalRideSec += r; elapsedSoFar += r;
+          return { ...seg, effectiveRideSec: r, extraInfo: seg.lineKey === 'bus' ? `${seg.note} · 도로 ${t.label}` : seg.note };
+        }
+        // Transfer: distinguish Immediate LIVE (<15 min away) vs Future Scheduled Estimate (>=15 min away)
+        const walkSec = Math.round((seg.baseWalkSec / state.walkSpeed) * elev) + p.crowdPenalty;
+        const headwaySec = seg.customHeadwaySec || p.headways[seg.targetLineKey] || 300;
+        const isFutureEstimate = !seg.isImmediateLive && elapsedSoFar >= 900;
+        const rawArrivalSec = state.arrivals[seg.arrivalSlotKey] ?? (seg.baseWalkSec + 30);
+
+        let actualWaitSec = 0, status = 'safe', statusLabel = '', margin = 0;
+        if (isFutureEstimate) {
+          actualWaitSec = Math.round(headwaySec / 2);
+          status = 'scheduled';
+          statusLabel = `도착시점 배차예측 (평균 ${formatMinSec(actualWaitSec)} 대기)`;
+        } else {
+          margin = rawArrivalSec - walkSec;
+          if (margin >= 20) { status = 'safe'; statusLabel = `LIVE 안정 (+${margin}초 여유)`; actualWaitSec = margin; }
+          else if (margin >= 0) { status = 'tight'; statusLabel = `LIVE 아슬 (+${margin}초)`; actualWaitSec = margin; tightCount++; }
+          else { status = 'missed'; actualWaitSec = Math.max(15, headwaySec + margin); statusLabel = `앞차 놓침 → 다음차 대기`; missedCount++; }
+        }
+        totalWalkSec += walkSec; totalWaitSec += actualWaitSec; elapsedSoFar += walkSec + actualWaitSec;
+        return { ...seg, walkSec, rawArrivalSec, headwaySec, margin, status, statusLabel, actualWaitSec, isFutureEstimate };
+      });
+
+      const totalSec = totalRideSec + totalWalkSec + totalWaitSec;
+      const isSuspendedTransit = op.status === 'SUSPENDED' && !route.isNightOnlyDirect;
+      return {
+        route, evaluatedSegments, totalRideSec, totalWalkSec, totalWaitSec, totalSec,
+        missedCount, tightCount, isSuspendedTransit,
+        etaClock: isSuspendedTransit ? `05:30 첫차 → ${addClockMin(330, totalSec)} 도착` : `${addClockMin(op.totalMin, totalSec)} 도착 예정`
+      };
+    }
+
+    // =========================================================================
+    // 4. RENDERING (SIMPLE, CLEAN & FOCUSED)
+    // =========================================================================
+    function initLeafletMap() {
+      if (leafletMap || !window.L) return;
+      leafletMap = L.map('transit-map', { zoomControl: true }).setView([37.65, 127.03], 11);
+      L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: '&copy; Esri' }).addTo(leafletMap);
+      leafletMap.on('click', (e) => {
+        const { lat, lng } = e.latlng, near = findNearestStations(lat, lng, 1)[0];
+        const label = `${near.name}역 인근 (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+        if (state.mapClickMode === 'origin') { state.originPlace = { name: label, lat, lng }; document.getElementById('origin-input').value = label; }
+        else { state.destPlace = { name: label, lat, lng }; document.getElementById('dest-input').value = label; }
+        runAnalysis();
+      });
+    }
+
+    function renderAll() {
+      // Favorites
+      const favBar = document.getElementById('favorites-bar');
+      favBar.innerHTML = state.favorites.map((f, i) => `
+        <button type="button" data-i="${i}" class="fav-btn px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${f.oName === state.originPlace.name && f.dName === state.destPlace.name ? 'bg-blue-600 text-white border-blue-600' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'}">${f.label}</button>
+      `).join('');
+      favBar.querySelectorAll('.fav-btn').forEach((b) => b.addEventListener('click', () => {
+        const f = state.favorites[Number(b.dataset.i)];
+        state.originPlace = { name: f.oName, lat: f.oLat, lng: f.oLng };
+        state.destPlace = { name: f.dName, lat: f.dLat, lng: f.dLng };
+        document.getElementById('origin-input').value = f.oName;
+        document.getElementById('dest-input').value = f.dName;
+        autoAdjustHomeBus(f.oName);
+        runAnalysis();
+      }));
+
+      // Status Banner
+      const op = getOperationalContext();
+      document.getElementById('live-clock-badge').textContent = `${op.dayLabel} ${op.hhmm}`;
+      document.getElementById('service-status-msg').textContent = op.msg;
+      const badge = document.getElementById('data-source-badge');
+      badge.textContent = state.odsayConnected ? 'ODsay 전역 + LIVE API' : state.liveApiConnected ? 'LIVE 공공 API 연동' : '시뮬레이션 모드';
+      badge.className = state.liveApiConnected
+        ? 'hidden sm:inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+        : 'hidden sm:inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30';
+      document.getElementById('service-status-banner').className = op.status === 'SUSPENDED'
+        ? 'rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-rose-950 text-white text-xs border border-rose-800'
+        : 'rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-slate-900 text-white text-xs';
+      ['now', 'first', 'rush'].forEach((m) => {
+        const btn = document.getElementById(`btn-clock-${m}`);
+        btn.className = state.clockMode === m ? 'px-2 py-1 rounded text-[11px] font-bold bg-blue-600 text-white' : 'px-2 py-1 rounded text-[11px] font-semibold bg-slate-800 text-slate-300 hover:text-white';
+      });
+
+      if (!state.routes.length) return;
+      const sorted = state.routes.map(evaluateRoute).sort((a, b) => a.isSuspendedTransit !== b.isSuspendedTransit ? (a.isSuspendedTransit ? 1 : -1) : a.totalSec - b.totalSec);
+      const fastest = sorted[0];
+      const sel = sorted.find((r) => r.route.id === state.selectedRouteId) || fastest;
+
+      // Hero Summary & Co-Pilot
+      document.getElementById('detail-badge').textContent = `${sel.route.accessLabel} · ${sel.route.shortName}`;
+      document.getElementById('detail-total-time').textContent = formatMinSec(sel.totalSec);
+      document.getElementById('detail-time-caption').textContent = sel.etaClock;
+      document.getElementById('detail-title').textContent = sel.route.title;
+      document.getElementById('car-door-badge').textContent = sel.route.doorSide;
+      document.getElementById('car-guide-text').textContent = sel.route.carGuide;
+
+      updateCopilot(sel, fastest);
+      renderTimeline(sel);
+      renderCarStrip(sel);
+      renderRankingTable(sorted);
+      renderMap(sel);
+      renderChart(sorted.slice(0, 3));
+      renderPythonCode();
+      if (window.lucide) window.lucide.createIcons();
+    }
+
+    function updateCopilot(sel, fastest) {
+      const segs = sel.evaluatedSegments, elapsed = Math.round((state.simProgress / 100) * Math.max(1, sel.totalSec));
+      let acc = 0, active = segs[segs.length - 1], segEl = 0, nextT = null;
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i], d = s.kind === 'walk' ? s.effectiveWalkSec : s.kind === 'ride' ? s.effectiveRideSec : (s.walkSec + s.actualWaitSec);
+        if (elapsed <= acc + d || i === segs.length - 1) { active = s; segEl = Math.max(0, elapsed - acc); nextT = segs.slice(i + 1).find((x) => x.kind === 'transfer'); break; }
+        acc += d;
+      }
+      const hl = document.getElementById('copilot-headline'), inst = document.getElementById('copilot-instruction'), rr = document.getElementById('copilot-reroute-text');
+      let msg = '';
+      if (state.simProgress >= 99) {
+        hl.textContent = `${state.destPlace.name} 도착 완료!`;
+        inst.textContent = `총 ${formatMinSec(sel.totalSec)} 소요되었습니다.`;
+      } else if (active.kind === 'transfer') {
+        hl.textContent = `${active.station} — ${active.statusLabel}`;
+        inst.textContent = active.isFutureEstimate ? `도착 시점 평균 배차 대기(${formatMinSec(active.actualWaitSec)}) 기준 · ${active.fastTip}` : `도보 ${formatMinSec(active.walkSec)} · 앞차 ${formatMinSec(active.rawArrivalSec)} 후 도착 · ${active.fastTip}`;
+        msg = `${active.station}, ${active.statusLabel}`;
+      } else if (active.kind === 'ride') {
+        const rem = Math.max(0, active.effectiveRideSec - segEl);
+        hl.textContent = nextT && rem <= 240 ? `곧 ${active.to} 하차! 지금 '${nextT.fastDoor}' 앞으로 이동하세요` : `${active.badgeText} 탑승 중 → ${active.to} (${formatMinSec(rem)} 남음)`;
+        inst.textContent = nextT ? `다음 환승: ${nextT.station} (${nextT.fastDoor} 추천)` : `${active.to} 하차 후 목적지 도보 이동`;
+        msg = hl.textContent;
+      } else {
+        const rem = Math.max(0, active.effectiveWalkSec - segEl);
+        hl.textContent = `${active.to} 방면 도보 이동 (${formatMinSec(rem)} 남음)`;
+        inst.textContent = active.note;
+      }
+      rr.textContent = fastest.route.id !== sel.route.id
+        ? `💡 '${fastest.route.shortName} (${fastest.route.accessLabel})'가 ${formatMinSec(sel.totalSec - fastest.totalSec)} 더 빠릅니다.`
+        : `✓ 현재 선택된 경로가 전체 조합 중 가장 빠른 1위 경로입니다.`;
+
+      if (state.voiceEnabled && msg && msg !== state.lastSpokenKey && 'speechSynthesis' in window) {
+        state.lastSpokenKey = msg; window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(msg); u.lang = 'ko-KR'; window.speechSynthesis.speak(u);
+      }
+    }
+
+    function renderTimeline(sel) {
+      const box = document.getElementById('detail-timeline');
+      box.innerHTML = sel.evaluatedSegments.map((seg) => {
+        if (seg.kind === 'walk') {
+          return `<div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-xs">
+            <div class="flex items-center gap-2"><span class="walk-badge text-[10px] font-bold px-1.5 py-0.5 rounded">도보</span><span class="font-bold text-slate-800">${seg.from} → ${seg.to}</span></div>
+            <span class="font-bold text-slate-600 whitespace-nowrap">${formatMinSec(seg.effectiveWalkSec)} (${seg.distanceM}m)</span>
+          </div>`;
+        }
+        if (seg.kind === 'ride') {
+          return `<div class="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+            <div class="flex items-center gap-2 min-w-0"><span class="${seg.badgeClass} text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0">${seg.badgeText}</span><span class="font-bold text-slate-900 truncate">${seg.from} → ${seg.to}</span></div>
+            <span class="font-bold text-slate-700 whitespace-nowrap">${formatMinSec(seg.effectiveRideSec)}</span>
+          </div>`;
+        }
+        const stColor = seg.status === 'missed' ? 'bg-rose-50 border-rose-300 text-rose-700'
+          : seg.status === 'tight' ? 'bg-amber-50 border-amber-300 text-amber-800'
+          : seg.status === 'scheduled' ? 'bg-indigo-50/70 border-indigo-200 text-indigo-800'
+          : 'bg-emerald-50/70 border-emerald-200 text-emerald-800';
+        return `<div class="px-3 py-2 rounded-xl border text-xs space-y-1.5 ${stColor}">
+          <div class="flex flex-wrap items-center justify-between gap-1">
+            <span class="font-bold">${seg.station}</span>
+            <span class="font-bold text-[11px]">${seg.statusLabel}</span>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+            <span>도보 ${formatMinSec(seg.walkSec)} · 대기 ${formatMinSec(seg.actualWaitSec)}</span>
+            ${!seg.isFutureEstimate ? `<span class="inline-flex items-center gap-1">앞차 <strong>${formatMinSec(seg.rawArrivalSec)}</strong>
+              <button type="button" data-slot="${seg.arrivalSlotKey}" data-d="-30" class="adj-btn px-1.5 py-0.5 rounded bg-white border border-slate-300 font-bold">-30s</button>
+              <button type="button" data-slot="${seg.arrivalSlotKey}" data-d="30" class="adj-btn px-1.5 py-0.5 rounded bg-white border border-slate-300 font-bold">+30s</button></span>` : '<span class="text-indigo-600 font-semibold">환승 5분 전 LIVE 자동전환</span>'}
+          </div>
+        </div>`;
+      }).join('');
+      box.querySelectorAll('.adj-btn').forEach((b) => b.addEventListener('click', () => {
+        const k = b.dataset.slot;
+        state.arrivals[k] = Math.max(10, Math.min(900, (state.arrivals[k] ?? 120) + Number(b.dataset.d)));
+        renderAll();
+      }));
+    }
+
+    function renderCarStrip(sel) {
+      document.getElementById('train-cars-strip').innerHTML = Array.from({ length: 10 }, (_, i) => {
+        const n = i + 1, rec = n === sel.route.recommendedCar;
+        return `<div class="rounded-md border text-center py-1 text-[10px] ${rec ? 'bg-amber-100 border-amber-400 font-extrabold text-amber-900' : 'bg-white border-slate-200 text-slate-400'}">${n}칸</div>`;
+      }).join('');
+    }
+
+    function renderRankingTable(sorted) {
+      document.getElementById('all-sim-title').textContent = `전체 ${sorted.length}개 조합 전수 비교 순위`;
+      const tb = document.getElementById('all-combinations-tbody');
+      tb.innerHTML = sorted.map((r, i) => `
+        <tr data-id="${r.route.id}" class="rank-row cursor-pointer transition ${r.route.id === state.selectedRouteId ? 'bg-blue-50' : 'hover:bg-slate-50'}">
+          <td class="py-2 px-2 font-bold ${i === 0 ? 'text-blue-600' : 'text-slate-500'}">${i === 0 ? '1위' : `${i + 1}위`}</td>
+          <td class="py-2 px-2 text-slate-600 whitespace-nowrap">${r.route.accessLabel}</td>
+          <td class="py-2 px-2 font-bold text-slate-900">${r.route.title}</td>
+          <td class="py-2 px-2 whitespace-nowrap font-bold ${r.isSuspendedTransit ? 'text-slate-400' : r.missedCount > 0 ? 'text-rose-600' : 'text-emerald-600'}">${r.isSuspendedTransit ? '운행종료' : r.missedCount > 0 ? '앞차놓침' : '안정'}</td>
+          <td class="py-2 px-2 text-right font-extrabold whitespace-nowrap ${i === 0 ? 'text-blue-600' : 'text-slate-900'}">${formatMinSec(r.totalSec)}</td>
+        </tr>
+      `).join('');
+      tb.querySelectorAll('.rank-row').forEach((tr) => tr.addEventListener('click', () => { state.selectedRouteId = tr.dataset.id; renderAll(); }));
+    }
+
+    function renderMap(sel) {
+      document.getElementById('gps-coords-display').textContent = `출발 ${state.originPlace.lat.toFixed(4)}, ${state.originPlace.lng.toFixed(4)} → 도착 ${state.destPlace.lat.toFixed(4)}, ${state.destPlace.lng.toFixed(4)}`;
+      if (!leafletMap || !window.L) return;
+      mapLayers.polylines.forEach((l) => leafletMap.removeLayer(l));
+      mapLayers.markers.forEach((m) => leafletMap.removeLayer(m));
+      mapLayers.polylines = []; mapLayers.markers = [];
+      const bounds = [[state.originPlace.lat, state.originPlace.lng], [state.destPlace.lat, state.destPlace.lng]];
+      const pts = [];
+      sel.evaluatedSegments.forEach((seg) => {
+        if (seg.kind === 'walk') {
+          mapLayers.polylines.push(L.polyline([seg.fromCoords, seg.toCoords], { color: '#475569', weight: 3.5, dashArray: '5,7' }).addTo(leafletMap));
+          pts.push(seg.fromCoords, seg.toCoords);
+        } else if (seg.kind === 'ride') {
+          const cs = seg.customCoords || (seg.stationPath || []).map((st) => STATION_COORDS[st]).filter(Boolean);
+          if (cs.length >= 2) {
+            mapLayers.polylines.push(L.polyline(cs, { color: seg.color || '#2563eb', weight: 5 }).addTo(leafletMap));
+            cs.forEach((c) => { bounds.push(c); pts.push(c); });
+          }
+        }
+      });
+      mapLayers.markers.push(
+        L.circleMarker([state.originPlace.lat, state.originPlace.lng], { radius: 7, color: '#fff', fillColor: '#10b981', fillOpacity: 1, weight: 2 }).addTo(leafletMap),
+        L.circleMarker([state.destPlace.lat, state.destPlace.lng], { radius: 7, color: '#fff', fillColor: '#f43f5e', fillOpacity: 1, weight: 2 }).addTo(leafletMap)
+      );
+      let uPos = [state.originPlace.lat, state.originPlace.lng];
+      if (state.liveUserGps) uPos = [state.liveUserGps.lat, state.liveUserGps.lng];
+      else if (pts.length >= 2) {
+        const f = (state.simProgress / 100) * (pts.length - 1), i0 = Math.floor(f), i1 = Math.min(pts.length - 1, i0 + 1), t = f - i0;
+        uPos = [pts[i0][0] + (pts[i1][0] - pts[i0][0]) * t, pts[i0][1] + (pts[i1][1] - pts[i0][1]) * t];
+      }
+      if (mapLayers.userMarker) leafletMap.removeLayer(mapLayers.userMarker);
+      mapLayers.userMarker = L.circleMarker(uPos, { radius: 8, color: '#fff', fillColor: '#2563eb', fillOpacity: 1, weight: 2.5 }).addTo(leafletMap);
+      if (!state.isSimPlaying && state.simProgress === 0) leafletMap.fitBounds(L.latLngBounds(bounds), { padding: [20, 20] });
+    }
+
+    function renderChart(top3) {
+      const ctx = document.getElementById('comparisonChart');
+      if (!ctx || !window.Chart) return;
+      const labels = top3.map((r) => `${r.route.shortName} (${r.route.accessLabel})`);
+      const d0 = top3.map((r) => +(r.totalRideSec / 60).toFixed(1));
+      const d1 = top3.map((r) => +(r.totalWalkSec / 60).toFixed(1));
+      const d2 = top3.map((r) => +(r.totalWaitSec / 60).toFixed(1));
+      if (comparisonChart) {
+        comparisonChart.data.labels = labels;
+        comparisonChart.data.datasets[0].data = d0; comparisonChart.data.datasets[1].data = d1; comparisonChart.data.datasets[2].data = d2;
+        comparisonChart.update('none'); return;
+      }
+      comparisonChart = new Chart(ctx, {
+        type: 'bar',
+        data: { labels, datasets: [{ label: '탑승', data: d0, backgroundColor: '#2563eb' }, { label: '도보', data: d1, backgroundColor: '#06b6d4' }, { label: '대기', data: d2, backgroundColor: '#f59e0b' }] },
+        options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } } }, scales: { x: { stacked: true }, y: { stacked: true, ticks: { font: { size: 10 } } } } }
+      });
+    }
+
+    // =========================================================================
+    // 5. GEOCODING, AUTOCOMPLETE, PYTHON CODE & EVENTS
+    // =========================================================================
+    function getAllPlaces() {
+      return [...PLACE_PRESETS, ...Object.entries(STATION_COORDS).map(([s, [lat, lng]]) => ({ name: `${s}역`, lat, lng, cat: Array.from(ALL_STATIONS_MAP[s] || []).join('·') }))];
+    }
+    async function geocodeKoreanAddress(raw) {
+      const q = raw.trim(); if (!q) return null;
+      const all = getAllPlaces();
+      const hit = all.find((p) => p.name === q || p.name.includes(q));
+      if (hit) return { name: hit.name, lat: hit.lat, lng: hit.lng };
+      const tries = [q, q.replace(/(\d+번길)(\d+)/, '$1 $2')];
+      const rm = q.match(/([가-힣]+(?:로|길))/);
+      if (rm) tries.push(rm[1]);
+      for (const c of tries) {
+        try {
+          const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=kr&q=${encodeURIComponent(c)}`, { headers: { 'Accept-Language': 'ko' } });
+          if (r.ok) { const a = await r.json(); if (a.length) return { name: q, lat: parseFloat(a[0].lat), lng: parseFloat(a[0].lon) }; }
+        } catch (e) {}
+      }
+      if (q.includes('고읍') || q.includes('광사') || q.includes('만송')) return { name: q, lat: 37.79120, lng: 127.07480 };
+      if (q.includes('옥정') || q.includes('회천')) return { name: q, lat: 37.82450, lng: 127.09200 };
+      return null;
+    }
+    function autoAdjustHomeBus(name) {
+      if (name.includes('고읍') || name.includes('광사')) state.homeBus = { stopName: `${name.split(' ')[0]} 인근 정류장`, busNo: '80번', walkToStopM: 150, rideMin: 11, headwayMin: 12 };
+      else if (name.includes('양주시청')) state.homeBus = { stopName: '양주시청·보건소 (39454)', busNo: '31번', walkToStopM: 120, rideMin: 5, headwayMin: 10 };
+    }
+    function attachAutocomplete(inId, listId, onPick) {
+      const inp = document.getElementById(inId), lst = document.getElementById(listId), all = getAllPlaces();
+      const show = (q) => {
+        const ms = q.trim() ? all.filter((p) => p.name.includes(q.trim())).slice(0, 8) : PLACE_PRESETS.slice(0, 6);
+        if (!ms.length) { lst.classList.add('hidden'); return; }
+        lst.innerHTML = ms.map((p, i) => `<button type="button" data-i="${i}" class="opt w-full text-left px-3 py-2 hover:bg-blue-50 flex justify-between text-xs border-b border-slate-100 last:border-b-0"><span class="font-bold">${p.name}</span><span class="text-slate-400">${p.cat}</span></button>`).join('');
+        lst.classList.remove('hidden');
+        lst.querySelectorAll('.opt').forEach((b) => b.addEventListener('click', () => { const p = ms[Number(b.dataset.i)]; inp.value = p.name; lst.classList.add('hidden'); onPick(p); }));
+      };
+      inp.addEventListener('focus', () => show(inp.value));
+      inp.addEventListener('input', () => show(inp.value));
+      document.addEventListener('click', (e) => { if (!inp.contains(e.target) && !lst.contains(e.target)) lst.classList.add('hidden'); });
+    }
+    function getPythonSource() {
+      const sk = state.apiKeys.seoul.trim() || 'YOUR_SEOUL_OPEN_DATA_KEY', bk = state.apiKeys.bus.trim() || 'YOUR_DATA_GO_KR_KEY';
+      return `#!/usr/bin/env python3\n# MetroPulse GPS: ${state.originPlace.name} -> ${state.destPlace.name}\nSEOUL_KEY = "${sk}"\nDATA_GO_KR_KEY = "${bk}"\nprint("실시간 상·하행 필터링 + 주변 경기버스 정류소 탐색 + 서울 147번 + TOPIS + 기상청 연동 준비 완료")\n`;
+    }
+    function renderPythonCode() { const e = document.getElementById('python-code-block'); if (e) e.textContent = getPythonSource(); }
+    function showToast(m) {
+      const c = document.getElementById('toast-container'), d = document.createElement('div');
+      d.className = 'toast-enter pointer-events-auto bg-slate-900 text-white text-xs font-medium px-3.5 py-2 rounded-xl shadow-lg';
+      d.textContent = m; c.appendChild(d); setTimeout(() => d.remove(), 2400);
+    }
+    let lastLiveQueryKey = '';
+    async function syncLiveServer(force = false) {
+      const sx = state.originPlace.lng.toFixed(5);
+      const sy = state.originPlace.lat.toFixed(5);
+      const ex = state.destPlace.lng.toFixed(5);
+      const ey = state.destPlace.lat.toFixed(5);
+      const dir = state.originPlace.lat > state.destPlace.lat ? 'south' : 'north';
+      const qKey = `${sx},${sy}->${ex},${ey}`;
+      if (!force && qKey === lastLiveQueryKey && state.liveApiConnected) return;
+      lastLiveQueryKey = qKey;
+      try {
+        const q = `sx=${sx}&sy=${sy}&ex=${ex}&ey=${ey}&dir=${dir}&stations=양주,동대문,충무로,종로3가,석계,약수`;
+        const r = await fetch(`/api/transit?${q}`);
+        if (!r.ok) return;
+        const data = await r.json();
+        if (data) {
+          state.liveApiConnected = Boolean(data.liveApiConnected);
+          state.odsayConnected = Boolean(data.odsayConnected);
+          if (data.serviceStatus) state.apiServiceStatus = data.serviceStatus;
+          if (data.nearestGbisStopName) {
+            state.liveDetectedStopName = data.nearestGbisStopName;
+            state.homeBus.stopName = data.nearestGbisStopName;
+          }
+          if (data.topisTraffic) state.traffic = data.topisTraffic;
+          if (typeof data.isRaining === 'boolean') state.isRaining = data.isRaining;
+          if (data.arrivals) Object.assign(state.arrivals, data.arrivals);
+          if (Array.isArray(data.odsayRoutes) && data.odsayRoutes.length > 0) {
+            state.odsayRoutes = data.odsayRoutes;
+            state.routes = data.odsayRoutes;
+            const sorted = state.routes.map(evaluateRoute).sort((a, b) => a.isSuspendedTransit !== b.isSuspendedTransit ? (a.isSuspendedTransit ? 1 : -1) : a.totalSec - b.totalSec);
+            if (sorted.length) state.selectedRouteId = sorted[0].route.id;
+          }
+          renderAll();
+        }
+      } catch (e) {}
+    }
+
+    function runAnalysis() {
+      state.odsayRoutes = null;
+      state.routes = generateAllRoutes();
+      const sorted = state.routes.map(evaluateRoute).sort((a, b) => a.isSuspendedTransit !== b.isSuspendedTransit ? (a.isSuspendedTransit ? 1 : -1) : a.totalSec - b.totalSec);
+      if (sorted.length) state.selectedRouteId = sorted[0].route.id;
+      renderAll();
+      syncLiveServer(true);
+    }
+
+    function initEvents() {
+      ['analyzer', 'blueprint', 'code'].forEach((t) => document.getElementById(`tab-${t}`).addEventListener('click', () => {
+        state.activeTab = t;
+        ['analyzer', 'blueprint', 'code'].forEach((x) => {
+          document.getElementById(`view-${x}`).classList.toggle('hidden', x !== t);
+          document.getElementById(`tab-${x}`).className = x === t ? 'px-3 py-1 rounded-md text-xs font-bold bg-blue-600 text-white transition' : 'px-3 py-1 rounded-md text-xs font-semibold text-slate-300 hover:text-white transition';
+        });
+        if (t === 'analyzer' && leafletMap) setTimeout(() => leafletMap.invalidateSize(), 100);
+      }));
+
+      ['now', 'first', 'rush'].forEach((m) => document.getElementById(`btn-clock-${m}`).addEventListener('click', () => {
+        state.clockMode = m; if (m === 'rush') state.preset = 'rush'; else if (m === 'first') state.preset = 'late'; runAnalysis();
+      }));
+
+      document.getElementById('btn-toggle-options').addEventListener('click', () => document.getElementById('options-drawer').classList.toggle('hidden'));
+      attachAutocomplete('origin-input', 'origin-suggestions', (p) => { state.originPlace = p; autoAdjustHomeBus(p.name); runAnalysis(); });
+      attachAutocomplete('dest-input', 'dest-suggestions', (p) => { state.destPlace = p; runAnalysis(); });
+
+      const doAnalyze = async () => {
+        const oT = document.getElementById('origin-input').value.trim(), dT = document.getElementById('dest-input').value.trim();
+        const [oG, dG] = await Promise.all([
+          oT !== state.originPlace.name ? geocodeKoreanAddress(oT) : Promise.resolve(state.originPlace),
+          dT !== state.destPlace.name ? geocodeKoreanAddress(dT) : Promise.resolve(state.destPlace)
+        ]);
+        if (!oG || !dG) { showToast('주소를 찾지 못했습니다. 지도에서 직접 클릭해 지정해 주세요.'); return; }
+        state.originPlace = oG; state.destPlace = dG; autoAdjustHomeBus(oG.name);
+        state.simProgress = 0; document.getElementById('sim-progress-slider').value = 0; document.getElementById('sim-progress-pct').textContent = '0%';
+        runAnalysis(); showToast('전수 조합 초정밀 분석 완료!');
+      };
+      document.getElementById('btn-analyze-route').addEventListener('click', doAnalyze);
+      document.getElementById('origin-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doAnalyze(); } });
+      document.getElementById('dest-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doAnalyze(); } });
+
+      document.getElementById('btn-swap-stations').addEventListener('click', () => {
+        const tmp = state.originPlace; state.originPlace = state.destPlace; state.destPlace = tmp;
+        document.getElementById('origin-input').value = state.originPlace.name;
+        document.getElementById('dest-input').value = state.destPlace.name; runAnalysis();
+      });
+
+      document.getElementById('btn-my-gps').addEventListener('click', () => {
+        if (!navigator.geolocation) { showToast('GPS 미지원 환경입니다.'); return; }
+        navigator.geolocation.getCurrentPosition((pos) => {
+          const { latitude: lat, longitude: lng } = pos.coords, n = findNearestStations(lat, lng, 1)[0];
+          state.originPlace = { name: `내 현위치 (${n.name}역 인근)`, lat, lng };
+          document.getElementById('origin-input').value = state.originPlace.name;
+          runAnalysis(); showToast('현위치 GPS 적용 완료!');
+        }, () => showToast('위치 권한이 필요합니다. 지도에서 출발지를 클릭해 보세요.'));
+      });
+
+      document.getElementById('btn-watch-gps').addEventListener('click', () => {
+        if (state.gpsWatchId !== null) { navigator.geolocation.clearWatch(state.gpsWatchId); state.gpsWatchId = null; state.liveUserGps = null; document.getElementById('gps-watch-label').textContent = 'GPS 추적'; renderAll(); return; }
+        if (!navigator.geolocation) { showToast('GPS 미지원 환경입니다.'); return; }
+        state.gpsWatchId = navigator.geolocation.watchPosition((pos) => { state.liveUserGps = { lat: pos.coords.latitude, lng: pos.coords.longitude }; document.getElementById('gps-watch-label').textContent = '추적 중'; renderAll(); }, () => showToast('GPS 권한이 필요합니다.'));
+      });
+
+      document.getElementById('btn-voice-tts').addEventListener('click', () => { state.voiceEnabled = !state.voiceEnabled; document.getElementById('tts-label').textContent = state.voiceEnabled ? '음성 ON' : '음성 OFF'; });
+      document.getElementById('btn-save-fav').addEventListener('click', () => {
+        const label = `${state.originPlace.name.split(' ')[0]} → ${state.destPlace.name.split(' ')[0]}`;
+        state.favorites.unshift({ label, oName: state.originPlace.name, oLat: state.originPlace.lat, oLng: state.originPlace.lng, dName: state.destPlace.name, dLat: state.destPlace.lat, dLng: state.destPlace.lng });
+        if (state.favorites.length > 5) state.favorites.pop(); saveFavorites(state.favorites); renderAll(); showToast('즐겨찾기 저장 완료!');
+      });
+
+      document.getElementById('map-mode-origin').addEventListener('click', () => { state.mapClickMode = 'origin'; document.getElementById('map-mode-origin').className = 'px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-600 text-white'; document.getElementById('map-mode-dest').className = 'px-2 py-0.5 rounded text-[11px] font-bold bg-white border border-slate-200 text-slate-600'; });
+      document.getElementById('map-mode-dest').addEventListener('click', () => { state.mapClickMode = 'dest'; document.getElementById('map-mode-dest').className = 'px-2 py-0.5 rounded text-[11px] font-bold bg-rose-600 text-white'; document.getElementById('map-mode-origin').className = 'px-2 py-0.5 rounded text-[11px] font-bold bg-white border border-slate-200 text-slate-600'; });
+
+      const sSl = document.getElementById('sim-progress-slider');
+      sSl.addEventListener('input', (e) => { state.simProgress = Number(e.target.value); document.getElementById('sim-progress-pct').textContent = `${state.simProgress}%`; renderAll(); });
+      document.getElementById('btn-sim-play').addEventListener('click', () => {
+        state.isSimPlaying = !state.isSimPlaying; document.getElementById('btn-sim-play').textContent = state.isSimPlaying ? '일시정지' : '이동 재생';
+        if (simIntervalId) clearInterval(simIntervalId);
+        if (state.isSimPlaying) {
+          if (state.simProgress >= 100) state.simProgress = 0;
+          simIntervalId = setInterval(() => {
+            state.simProgress = Math.min(100, state.simProgress + 2); sSl.value = state.simProgress; document.getElementById('sim-progress-pct').textContent = `${state.simProgress}%`; renderAll();
+            if (state.simProgress >= 100) { state.isSimPlaying = false; document.getElementById('btn-sim-play').textContent = '다시 재생'; clearInterval(simIntervalId); }
+          }, 500);
+        }
+      });
+
+      document.getElementById('walk-speed-slider').addEventListener('input', (e) => { state.walkSpeed = parseFloat(e.target.value); document.getElementById('walk-speed-badge').textContent = `${state.walkSpeed.toFixed(1)}x`; renderAll(); });
+      document.querySelectorAll('.preset-btn').forEach((b) => b.addEventListener('click', () => {
+        state.preset = b.dataset.preset;
+        document.querySelectorAll('.preset-btn').forEach((x) => x.className = x.dataset.preset === state.preset ? 'preset-btn flex-1 py-1 rounded text-[11px] font-semibold border border-indigo-600 bg-indigo-600 text-white' : 'preset-btn flex-1 py-1 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-600');
+        renderAll();
+      }));
+      document.querySelectorAll('.traffic-btn').forEach((b) => b.addEventListener('click', () => {
+        state.traffic = b.dataset.traffic;
+        document.querySelectorAll('.traffic-btn').forEach((x) => x.className = x.dataset.traffic === state.traffic ? 'traffic-btn flex-1 py-1 rounded text-[11px] font-semibold border border-emerald-600 bg-emerald-600 text-white' : 'traffic-btn flex-1 py-1 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-600');
+        renderAll();
+      }));
+      document.getElementById('btn-toggle-weather').addEventListener('click', (e) => { state.isRaining = !state.isRaining; e.currentTarget.textContent = state.isRaining ? '🌧️ 비·눈' : '☀️ 맑음'; renderAll(); });
+      document.getElementById('btn-toggle-elevator').addEventListener('click', (e) => { state.useElevator = !state.useElevator; e.currentTarget.textContent = state.useElevator ? '🛗 승강기' : '🏃 계단'; renderAll(); });
+      document.getElementById('target-arrival-time').addEventListener('input', (e) => { state.targetArrivalTime = e.target.value; renderAll(); });
+      document.getElementById('btn-toggle-live').addEventListener('click', () => { state.isLiveRunning = !state.isLiveRunning; document.getElementById('live-btn-label').textContent = state.isLiveRunning ? '일시정지' : '재개'; });
+      document.getElementById('btn-randomize').addEventListener('click', () => { Object.keys(state.arrivals).forEach((k) => state.arrivals[k] = Math.floor(Math.random() * 240) + 25); renderAll(); });
+
+      // Home Bus & Mid Bus Modals
+      const hbM = document.getElementById('home-bus-modal'), bM = document.getElementById('bus-modal');
+      document.getElementById('btn-toggle-home-bus').addEventListener('click', () => { state.useHomeBus = !state.useHomeBus; document.getElementById('home-bus-toggle-label').textContent = state.useHomeBus ? '집앞버스 ON' : '집앞버스 OFF'; runAnalysis(); });
+      document.getElementById('btn-open-home-bus-modal').addEventListener('click', () => {
+        document.getElementById('hb-stop-name').value = state.homeBus.stopName; document.getElementById('hb-bus-no').value = state.homeBus.busNo;
+        document.getElementById('hb-walk-m').value = state.homeBus.walkToStopM; document.getElementById('hb-ride-min').value = state.homeBus.rideMin;
+        document.getElementById('hb-headway-min').value = state.homeBus.headwayMin; hbM.classList.remove('hidden');
+      });
+      document.getElementById('btn-close-home-bus-modal').addEventListener('click', () => hbM.classList.add('hidden'));
+      document.getElementById('btn-cancel-home-bus-modal').addEventListener('click', () => hbM.classList.add('hidden'));
+      document.getElementById('btn-apply-home-bus').addEventListener('click', () => {
+        state.homeBus = { stopName: document.getElementById('hb-stop-name').value.trim() || '집앞 정류장', busNo: document.getElementById('hb-bus-no').value.trim() || '80번', walkToStopM: Number(document.getElementById('hb-walk-m').value) || 150, rideMin: Number(document.getElementById('hb-ride-min').value) || 11, headwayMin: Number(document.getElementById('hb-headway-min').value) || 12 };
+        state.useHomeBus = true; hbM.classList.add('hidden'); runAnalysis();
+      });
+
+      document.getElementById('btn-open-bus-modal').addEventListener('click', () => { document.getElementById('custom-bus-station').value = state.customBus?.station || '제기동'; document.getElementById('custom-bus-no').value = state.customBus?.busNo || '147번'; bM.classList.remove('hidden'); });
+      document.getElementById('btn-close-bus-modal').addEventListener('click', () => bM.classList.add('hidden'));
+      document.getElementById('btn-cancel-bus-modal').addEventListener('click', () => bM.classList.add('hidden'));
+      document.getElementById('btn-reset-bus-custom').addEventListener('click', () => { state.customBus = null; bM.classList.add('hidden'); runAnalysis(); });
+      document.getElementById('btn-apply-bus-custom').addEventListener('click', () => {
+        const st = document.getElementById('custom-bus-station').value.replace(/역$/, '').trim();
+        if (!ALL_STATIONS_MAP[st]) { showToast('지원하는 지하철역을 입력해 주세요.'); return; }
+        state.customBus = { station: st, busNo: document.getElementById('custom-bus-no').value.trim() || '147번', headwayMin: Number(document.getElementById('custom-bus-headway').value) || 7, rideMin: Number(document.getElementById('custom-bus-ride').value) || 22, walkSec: Number(document.getElementById('custom-bus-walk').value) || 180 };
+        bM.classList.add('hidden'); runAnalysis();
+      });
+
+      document.getElementById('input-seoul-key').addEventListener('input', (e) => { state.apiKeys.seoul = e.target.value; renderPythonCode(); });
+      document.getElementById('input-bus-key').addEventListener('input', (e) => { state.apiKeys.bus = e.target.value; renderPythonCode(); });
+      document.getElementById('btn-copy-code').addEventListener('click', () => {
+        const c = getPythonSource();
+        if (navigator.clipboard?.writeText) navigator.clipboard.writeText(c).then(() => showToast('복사 완료'));
+      });
+      document.getElementById('btn-download-py').addEventListener('click', () => {
+        const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([getPythonSource()], { type: 'text/x-python' })); a.download = 'transit_analyzer.py'; a.click();
+      });
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      initLeafletMap();
+      initEvents();
+      runAnalysis();
+      setInterval(() => syncLiveServer(true), 25000);
+      liveIntervalId = setInterval(() => {
+        if (!state.isLiveRunning) return;
+        Object.keys(state.arrivals).forEach((k) => { state.arrivals[k] = state.arrivals[k] > 1 ? state.arrivals[k] - 1 : 300; });
+        if (state.activeTab === 'analyzer') renderAll();
+      }, 1000);
+    });
+  </script>
+</body>
+</html>
