@@ -202,7 +202,7 @@ async function gbisArrivals(stationId) {
       stopsAway: b.locationNo1,
       seats: b.remainSeatCnt1,
       crowded: { 1: '여유', 2: '보통', 3: '혼잡', 4: '매우혼잡' }[b.crowded1] || '',
-      ended: b.flag === 'STOP' || b.flag === 'PASS',
+      ended: b.flag === 'STOP', // GBIS flag: RUN·PASS=운행중, WAIT=회차대기, STOP=운행종료
     };
   });
 }
@@ -260,9 +260,11 @@ async function busLive(leg) {
     seoulBusArrivals(leg.arsId).catch(() => null),
     gbisArrivals(leg.localStationId).catch(() => null),
   ]);
+  let fallback = null;
   for (const [list, provider] of [[seoul, '서울 버스정보'], [gg, '경기 GBIS']]) {
     if (!list) continue;
     const hit = list.find((b) => normBus(b.route) === want) || list.find((b) => normBus(b.route).startsWith(want));
+    if (hit && !hit.arrivals.length && !fallback) { fallback = { source: 'LIVE', provider, arrivals: [], ended: hit.ended, msg: hit.msg || '' }; continue; }
     if (hit) {
       return {
         source: 'LIVE', provider, arrivals: hit.arrivals, crowded: hit.crowded, seats: hit.seats,
@@ -270,7 +272,7 @@ async function busLive(leg) {
       };
     }
   }
-  return null;
+  return fallback && fallback.ended ? fallback : null;
 }
 
 // ---------- 기상청 초단기실황 ----------
