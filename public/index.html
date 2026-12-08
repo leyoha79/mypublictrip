@@ -66,8 +66,14 @@
   .rank .no{font-weight:800;color:var(--sub);width:18px}
   .rank .eta{font-weight:800;font-variant-numeric:tabular-nums;font-size:15px}
   .rank .dur{color:var(--sub);font-size:12px}
-  .bars{display:flex;height:8px;border-radius:4px;overflow:hidden;margin-top:5px;min-width:120px;background:#eef1f5}
+  .bars{display:flex;height:11px;border-radius:5px;overflow:hidden;margin-top:6px;min-width:120px;background:#eef1f5;gap:1px}
   .bars span{display:block;height:100%}
+  .b-walk{background:#ced4da}
+  .b-wait{background:repeating-linear-gradient(90deg,#ffe066 0 3px,#fff3bf 3px 6px)}
+  .lp.bus{border-radius:99px;padding:1px 7px}
+  .legend{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:10px;font-size:11.5px;color:var(--sub)}
+  .legend span{display:inline-flex;align-items:center;gap:5px}
+  .legend i{display:inline-block;width:18px;height:9px;border-radius:3px}
   .tag{display:inline-block;font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:5px;margin-right:3px;background:#edf2ff;color:#364fc7}
   .tag.t1{background:#e6fcf5;color:#087f5b}.tag.end{background:#ffe3e3;color:#c92a2a}.tag.last{background:#fff4e6;color:#d9480f}
   .lines{display:flex;gap:3px;flex-wrap:wrap;margin-top:3px}
@@ -152,6 +158,7 @@
     <div class="card" id="rankCard" hidden>
       <h3>전수 조합 순위표 <span class="sub" id="rankSub"></span></h3>
       <table class="rank"><thead><tr><th></th><th>도착</th><th>구성</th><th style="text-align:right">소요</th></tr></thead><tbody id="rankBody"></tbody></table>
+      <div class="legend" id="legend"></div>
     </div>
 
     <div class="card" id="tlCard" hidden>
@@ -191,9 +198,37 @@
    ============================================================ */
 
 // ---------- 기준 데이터 ----------
-const SUBWAY_COLOR = {1:'#0052A4',2:'#00A84D',3:'#EF7C1C',4:'#00A5DE',5:'#996CAC',6:'#CD7C2F',7:'#747F00',8:'#E6186C',9:'#BDB092',
-  101:'#0090D2',102:'#5C8FD3',104:'#77C4A3',107:'#56AD2D',108:'#0C8E72',109:'#D4003B',110:'#FDA600',112:'#003DA5',113:'#B0CE18',114:'#8FC31F',116:'#F5A200',117:'#9A6292'};
-const BUS_COLOR = {1:'#0C9A3E',2:'#0C9A3E',3:'#53B332',4:'#E60012',5:'#8B5E3C',6:'#3D5BAB',10:'#0C9A3E',11:'#3D5BAB',12:'#5BB025',13:'#F2B70A',14:'#E60012',15:'#E60012',26:'#3D5BAB'};
+// 지하철 노선 고유색 (ODsay subwayCode 기준)
+const SUBWAY_COLOR = {
+  1:'#0052A4', 2:'#00A84D', 3:'#EF7C1C', 4:'#00A5DE', 5:'#996CAC', 6:'#CD7C2F', 7:'#747F00', 8:'#E6186C', 9:'#BDB092',
+  101:'#0090D2', // 공항철도
+  102:'#AD8605', // 김포골드라인
+  104:'#77C4A3', // 경의중앙선
+  107:'#56AD2D', // 용인에버라인
+  108:'#0C8E72', // 경춘선
+  109:'#D4003B', // 신분당선
+  110:'#FDA600', // 의정부경전철
+  112:'#003DA5', // 경강선
+  113:'#B0CE18', // 우이신설선
+  114:'#8FC31F', // 서해선
+  115:'#6789CA', // 신림선
+  116:'#F5A200', // 수인분당선
+  117:'#9A6292', // GTX-A
+  21:'#7CA8D5', 22:'#ED8B00', // 인천 1·2호선
+};
+// 버스 유형색 (네이버 지도·서울시/경기도 표준 버스 색상, ODsay busType 기준)
+const BUS_COLOR = {
+  11:'#0068B7', 6:'#0068B7', 26:'#0068B7', // 간선 · 간선급행 · 급행간선 (파랑)
+  12:'#53B332',                            // 지선 (초록)
+  13:'#F2B70A',                            // 순환 (노랑)
+  14:'#E60012', 15:'#E60012', 4:'#E60012', // 광역 · 급행 · 직행좌석 (빨강)
+  1:'#33CC99', 10:'#33CC99', 20:'#33CC99', // 경기 일반 · 외곽 · 농어촌 (청록)
+  2:'#0075C8',                             // 좌석 (진파랑)
+  3:'#6EBF46',                             // 마을 (연두)
+  5:'#00A0E9',                             // 공항 (하늘)
+  16:'#9A6292', 22:'#9A6292',              // 관광 · 시외
+};
+const NIGHT_BUS = '#2C3E6B';                // 심야 N버스 (남색)
 const BUS_KIND = {1:'일반',2:'좌석',3:'마을',4:'직행좌석',5:'공항',6:'간선급행',10:'외곽',11:'간선',12:'지선',13:'순환',14:'광역',15:'급행',26:'급행간선'};
 // 평시 배차(초)
 const SUBWAY_HEADWAY = {1:540,2:240,3:360,4:330,5:330,6:450,7:330,8:420,9:330,101:720,104:900,108:1200,109:330,116:600,112:1200,113:420,114:1200};
@@ -228,10 +263,19 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'
 function haversine(a, b){ const R=6371000, r=Math.PI/180; const dLat=(b.lat-a.lat)*r, dLon=(b.lon-a.lon)*r; const x=Math.sin(dLat/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dLon/2)**2; return 2*R*Math.asin(Math.sqrt(x)); }
 function hash(str){ let h=2166136261; for(const c of str){ h^=c.charCodeAt(0); h=Math.imul(h,16777619);} return Math.abs(h); }
 const lineNo = (leg) => { const m = (leg.line||'').match(/(\d)호선/); return m ? m[1] : String(leg.subwayCode||''); };
-const shortLine = (leg) => leg.type==='bus' ? leg.busNo : (leg.line||'').replace('수도권 ','').replace('도시철도 ','');
+const shortLine = (leg) => leg.type==='bus' ? String(leg.busNo||'').replace(/\(.*?\)/g,'') :(leg.line||'').replace('수도권 ','').replace('도시철도 ','');
 const cleanStn = (n) => (n||'').replace(/역$/,'').trim();
 const kstHM = () => { const d = new Date(Date.now() + (new Date().getTimezoneOffset() + 540) * 60000); return d.getHours()*60 + d.getMinutes(); };
-function legColor(leg){ if (leg.type==='subway') return SUBWAY_COLOR[leg.subwayCode] || '#495057'; if (leg.type==='bus') return BUS_COLOR[leg.busType] || '#3D5BAB'; return '#adb5bd'; }
+function legColor(leg){
+  if (leg.type==='subway') return SUBWAY_COLOR[leg.subwayCode] || '#495057';
+  if (leg.type==='bus') return /^N\d/i.test(leg.busNo||'') ? NIGHT_BUS : (BUS_COLOR[leg.busType] || '#0068B7');
+  return '#adb5bd';
+}
+// 막대그래프용 배경: 지하철은 단색, 버스는 같은 색에 흰 사선 줄무늬로 구분
+function legFill(leg){
+  const c = legColor(leg);
+  return leg.type==='bus' ? `repeating-linear-gradient(135deg,${c} 0 5px,rgba(255,255,255,.55) 5px 7px),${c}` : c;
+}
 function headway(leg){
   const hm = kstHM(); const peak = (hm>=420&&hm<570)||(hm>=1050&&hm<1200); const late = hm>=1320||hm<360;
   let h = leg.type==='subway' ? (SUBWAY_HEADWAY[leg.subwayCode] || 420) : (BUS_HEADWAY[leg.busType] || 720);
@@ -282,6 +326,8 @@ function drawRoute(c){
     if (g.length < 2) return;
     pts.push(...g);
     L.polyline(g, {color: legColor(leg), weight: leg.type==='walk' ? 4 : 7, opacity: .9, dashArray: leg.type==='walk' ? '2 8' : null, lineCap:'round'}).addTo(layer);
+    // 버스는 지도에서도 흰 점선을 겹쳐 지하철과 구분
+    if (leg.type === 'bus') L.polyline(g, {color:'#fff', weight:2, opacity:.9, dashArray:'6 8'}).addTo(layer);
     if (leg.type !== 'walk' && a) L.circleMarker(a, {radius:6, color:legColor(leg), weight:3, fillColor:'#fff', fillOpacity:1}).addTo(layer).bindTooltip(`${leg.from.name} · ${shortLine(leg)}`, {className:'stn', direction:'top'});
   });
   if (S.origin) pts.push([S.origin.lat, S.origin.lon]); if (S.dest) pts.push([S.dest.lat, S.dest.lon]);
@@ -580,14 +626,29 @@ function renderBanners(){
 }
 
 function lineChips(route){
-  return route.legs.filter(l=>l.type!=='walk').map((l)=>`<span class="lp" style="background:${legColor(l)}">${esc(shortLine(l))}</span>`).join('');
+  return route.legs.filter(l=>l.type!=='walk').map((l)=> l.type==='bus'
+    ? `<span class="lp bus" style="background:${legColor(l)}">🚌 ${esc(shortLine(l))}</span>`
+    : `<span class="lp" style="background:${legColor(l)}">${esc(shortLine(l))}</span>`).join('');
+}
+function renderLegend(){
+  const seen = new Map();
+  S.computed.forEach((c) => c.route.legs.forEach((l) => {
+    if (l.type==='walk') return;
+    const key = l.type==='bus' ? (/^N\d/i.test(l.busNo||'') ? '심야' : (BUS_KIND[l.busType]||'버스')) : shortLine(l);
+    if (!seen.has(key)) seen.set(key, l);
+  }));
+  const items = [...seen].map(([k, l]) => `<span><i style="background:${legFill(l)}"></i>${l.type==='bus'?'🚌 ':''}${esc(k)}${l.type==='bus'&&k!=='버스'?' 버스':''}</span>`);
+  items.push('<span><i class="b-wait"></i>대기</span>', '<span><i class="b-walk"></i>도보</span>');
+  $('#legend').innerHTML = items.join('');
 }
 function renderRank(){
   $('#rankCard').hidden = false;
   $('#rankSub').textContent = `${S.computed.length}개 조합 · 기준 ${fmtClock(Date.now())}`;
   $('#rankBody').innerHTML = S.computed.map((c, k) => {
     const tot = c.walkSec + c.waitSec + c.rideSec || 1;
-    const bars = c.steps.map((s) => s.kind==='walk' ? `<span style="width:${s.dur/tot*100}%;background:#ced4da"></span>` : `<span style="width:${s.wait/tot*100}%;background:#ffe066"></span><span style="width:${s.ride/tot*100}%;background:${legColor(s.leg)}"></span>`).join('');
+    const bars = c.steps.map((s) => s.kind==='walk'
+      ? `<span class="b-walk" style="width:${s.dur/tot*100}%" title="도보 ${fmtDur(s.dur)}"></span>`
+      : `<span class="b-wait" style="width:${s.wait/tot*100}%" title="대기 ${fmtDur(s.wait)}"></span><span style="width:${s.ride/tot*100}%;background:${legFill(s.leg)}" title="${esc(shortLine(s.leg))} ${fmtDur(s.ride)}"></span>`).join('');
     const tags = (c.endedLeg?'<span class="tag end">운행종료</span>':'') + (c.lastTrainWarn?'<span class="tag last">막차</span>':'') + c.tags.map((t,j)=>`<span class="tag ${t==='최단'?'t1':''}">${t}</span>`).join('');
     return `<tr class="row ${c.route.id===S.selected?'sel':''}" data-id="${c.route.id}">
       <td class="no">${k+1}</td>
@@ -595,6 +656,7 @@ function renderRank(){
       <td>${tags}<div class="lines">${lineChips(c.route)}</div><div class="bars">${bars}</div></td>
       <td style="text-align:right"><b>${fmtMin(c.total)}</b><div class="dur">환승 ${c.transfers ?? '-'} · 대기 ${fmtMin(c.waitSec)}</div></td></tr>`;
   }).join('');
+  renderLegend();
   document.querySelectorAll('#rankBody tr.row').forEach((tr) => tr.onclick = () => { S.selected = tr.dataset.id; renderRank(); renderTimeline(true); });
 }
 
