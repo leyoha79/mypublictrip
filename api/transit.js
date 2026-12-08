@@ -108,17 +108,28 @@ function normalizeOdsay(json) {
   });
 }
 
+// ODsay 무료 키는 하루 호출 한도가 있으므로, 같은 출발·도착은 30분간 재사용 (인스턴스가 살아있는 동안)
+const odsayCache = new Map();
+const ODSAY_TTL = 30 * 60 * 1000;
+
 async function odsaySearch(sx, sy, ex, ey, referer) {
   const key = process.env.ODSAY_API_KEY;
   if (!key) return { ok: false, reason: 'ODSAY_API_KEY 미등록' };
+  const ck = [sx, sy, ex, ey].map((v) => (+v).toFixed(4)).join(',');
+  const hit = odsayCache.get(ck);
+  if (hit && Date.now() - hit.at < ODSAY_TTL) return { ok: true, routes: JSON.parse(hit.json), cached: true };
   const url = `https://api.odsay.com/v1/api/searchPubTransPathT?SX=${sx}&SY=${sy}&EX=${ex}&EY=${ey}&OPT=0&apiKey=${encodeURIComponent(key)}`;
   const j = await fetchJson(url, { headers: { Referer: referer, Origin: referer } });
   if (j?.error) {
     const e = Array.isArray(j.error) ? j.error[0] : j.error;
-    return { ok: false, reason: `ODsay 오류: ${e.message || e.msg || JSON.stringify(e)}` };
+    const msg = e.message || e.msg || JSON.stringify(e);
+    if (/quota|limit|초과/i.test(msg)) return { ok: false, quota: true, reason: 'ODsay 하루 무료 호출 한도를 모두 썼습니다 (자정에 초기화)' };
+    return { ok: false, reason: `ODsay 오류: ${msg}` };
   }
   const routes = normalizeOdsay(j);
   if (!routes.length) return { ok: false, reason: 'ODsay 경로 없음 (700m 이내 도보권이거나 결과 없음)' };
+  odsayCache.set(ck, { at: Date.now(), json: JSON.stringify(routes) });
+  if (odsayCache.size > 200) odsayCache.delete(odsayCache.keys().next().value);
   return { ok: true, routes };
 }
 
@@ -333,6 +344,16 @@ async function traffic() {
   return { source: 'LIVE', avgSpeed: Math.round(avg * 10) / 10, level, busFactor: level === '원활' ? 1 : level === '서행' ? 1.1 : 1.25 };
 }
 
+// 날씨·도로는 자주 바뀌지 않으므로 20분 캐시 (공공데이터 일일 호출량 절약)
+const miscCache = new Map();
+async function cached20(key, fn) {
+  const hit = miscCache.get(key);
+  if (hit && Date.now() - hit.at < 20 * 60 * 1000) return hit.val;
+  const val = await fn();
+  if (val) miscCache.set(key, { at: Date.now(), val });
+  return val;
+}
+
 // ---------- 핸들러 ----------
 module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -355,11 +376,17 @@ module.exports = async (req, res) => {
   const host = req.headers['x-forwarded-host'] || req.headers.host || '';
   const referer = process.env.ODSAY_REFERER || `https://${host}`;
 
+  // POST { routes } = 실시간 갱신 전용: 이미 받은 경로를 다시 보내면 ODsay를 호출하지 않고 도착정보만 새로 붙임
+  let body = req.body;
+  if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = null; } }
+  const given = req.method === 'POST' && body && Array.isArray(body.routes) && body.routes.length ? body.routes.slice(0, 8) : null;
+  if (given) given.forEach((r) => (r.legs || []).forEach((l) => { delete l.live; }));
+
   const [od, wx, tr, around] = await Promise.all([
-    odsaySearch(sx, sy, ex, ey, referer).catch((e) => ({ ok: false, reason: String(e.message || e) })),
-    weather(sy, sx).catch(() => null),
-    traffic().catch(() => null),
-    gbisAround(sx, sy).catch(() => null),
+    given ? Promise.resolve({ ok: true, routes: given, reused: true }) : odsaySearch(sx, sy, ex, ey, referer).catch((e) => ({ ok: false, reason: String(e.message || e) })),
+    cached20(`wx:${(+sy).toFixed(2)},${(+sx).toFixed(2)}`, () => weather(sy, sx)).catch(() => null),
+    cached20('traffic', traffic).catch(() => null),
+    q.light ? Promise.resolve(null) : gbisAround(sx, sy).catch(() => null), // 자동 갱신 때는 집앞 정류장 생략
   ]);
 
   const routes = od.ok ? od.routes : [];
@@ -399,6 +426,8 @@ module.exports = async (req, res) => {
     keys,
     odsayConnected: od.ok,
     odsayReason: od.ok ? '' : od.reason,
+    odsayQuota: !!od.quota,
+    routeSource: od.reused ? 'client' : od.cached ? 'cache' : od.ok ? 'odsay' : 'none',
     liveApiConnected: liveCount > 0,
     liveLegCount: liveCount,
     weather: wx,

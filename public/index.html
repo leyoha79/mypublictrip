@@ -359,38 +359,93 @@ function setPoint(which, p){
   drawEndpoints();
 }
 
-// ---------- 지오코딩 (OSM Nominatim → Photon → 지역 사전) ----------
+// ---------- 지오코딩 (카카오[선택] → OSM Nominatim 변형 검색 → 지역 내 업종 검색 → Photon → 지역 사전) ----------
 const VIEWBOX = '126.35,38.30,127.90,36.90'; // 서울·경기
-async function nominatim(q){
-  const u = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=kr&accept-language=ko&viewbox=${VIEWBOX}&bounded=1&q=${encodeURIComponent(q)}`;
-  const r = await fetch(u, {headers:{'Accept':'application/json'}}); const j = await r.json();
-  return j.map((x) => ({lat:+x.lat, lon:+x.lon, name:q, label:x.display_name.split(',').slice(0,3).join(',')}));
+async function timedJson(url, ms = 7000, opts = {}){
+  const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), ms);
+  try { const r = await fetch(url, {...opts, signal: ctrl.signal}); return r.ok ? await r.json() : null; } finally { clearTimeout(t); }
 }
-async function photon(q){
-  const u = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=37.6&lon=127.0&limit=5&bbox=126.35,36.90,127.90,38.30`;
-  const r = await fetch(u); const j = await r.json();
-  return (j.features||[]).filter((f) => f.properties.countrycode==='KR').map((f) => ({lat:f.geometry.coordinates[1], lon:f.geometry.coordinates[0], name:q, label:[f.properties.name, f.properties.street, f.properties.city || f.properties.county].filter(Boolean).join(', ')}));
+let lastNomi = 0;
+async function nominatim(q, viewbox = VIEWBOX){
+  const gap = 1100 - (Date.now() - lastNomi); if (gap > 0) await new Promise((r) => setTimeout(r, gap)); // OSM 정책: 초당 1회
+  lastNomi = Date.now();
+  const j = await timedJson(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=kr&accept-language=ko&viewbox=${viewbox}&bounded=1&q=${encodeURIComponent(q)}`, 7000, {headers:{'Accept':'application/json'}}) || [];
+  return j.map((x) => ({lat:+x.lat, lon:+x.lon, name:q, label:x.display_name.split(',').slice(0,3).join(','), title:x.name || ''}));
+}
+async function kakaoGeocode(q){
+  const j = await timedJson(`/api/geocode?q=${encodeURIComponent(q)}`, 6000).catch(() => null);
+  return j?.ok ? j.results : [];
+}
+// 상호명 → OSM 업종 (지역 안에서 업종으로 찾기)
+const BRAND_CATEGORY = [
+  {re:/cgv|씨지브이|메가박스|megabox|롯데시네마|lotte\s*cinema|영화관|극장|시네마/i, cat:'cinema'},
+  {re:/이마트|홈플러스|롯데마트|코스트코|하나로마트|마트/i, cat:'supermarket'},
+  {re:/병원|의료원|메디컬/i, cat:'hospital'},
+  {re:/스타벅스|starbucks|카페|cafe/i, cat:'cafe'},
+  {re:/도서관/i, cat:'library'},
+  {re:/백화점|아울렛|outlet/i, cat:'department store'},
+];
+function placeVariants(q){
+  const v = [];
+  const up = q.replace(/[a-z]+/gi, (w) => w.toUpperCase());
+  const lat = (up.match(/[A-Z0-9&]+/g) || []).filter((w) => /[A-Z]/.test(w));
+  const han = up.replace(/[A-Z0-9&]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (up !== q) v.push(up);
+  if (lat.length && han) {
+    const brand = lat.join(' ');
+    const noRegion = han.replace(/^(서울|경기|양주|의정부|고양|파주|남양주|성남|수원|용인|인천)(시)?\s*/, '').trim();
+    v.push(`${brand}${han.replace(/\s/g,'')}`, `${brand} ${han}`, `${han} ${brand}`);
+    if (noRegion && noRegion !== han) v.push(`${brand}${noRegion}`, `${brand} ${noRegion}`);
+  }
+  return v;
 }
 function addressVariants(q){
   const v = new Set([q]);
   const spaced = q.replace(/(로|길)(\d+)(번길)?(\d+)?/g, (m, a, b, c, d) => `${a}${b}${c||''}${d ? ' ' + d : ''}`).replace(/\s+/g,' ').trim();
   v.add(spaced);
+  placeVariants(q).forEach((x) => v.add(x));
   const noNum = spaced.replace(/\s\d+(-\d+)?$/, ''); v.add(noNum);
   const area = AREA_DICT.find((a) => a.k.some((k) => q.includes(k)));
-  if (area && /양주/.test(area.name) && !/양주/.test(q)) { v.add(`양주시 ${spaced}`); v.add(`양주시 ${noNum}`); }
+  if (area && /양주/.test(area.name) && !/양주/.test(q) && /(로|길)\s?\d/.test(spaced)) { v.add(`양주시 ${spaced}`); v.add(`양주시 ${noNum}`); }
   if (/역$/.test(q)) v.add(q.replace(/역$/,'') + ' 역');
-  return [...v];
+  return [...v].slice(0, 7);
 }
+async function nearbyBrandSearch(q, area){
+  // 예: "양주옥정cgv" → 옥정 주변 ±4km 안에서 영화관 검색 후 이름에 CGV가 들어간 곳 우선
+  const b = BRAND_CATEGORY.find((x) => x.re.test(q)); if (!b) return null;
+  const d = 0.045, vb = `${area.lon-d},${area.lat+d},${area.lon+d},${area.lat-d}`;
+  const brandWord = (q.match(b.re) || [''])[0].toUpperCase();
+  const list = await nominatim(b.cat, vb);
+  if (!list.length) return null;
+  const pick = list.find((r) => (r.title + r.label).toUpperCase().replace(/\s/g,'').includes(brandWord.replace(/\s/g,''))) || list[0];
+  return {...pick, name:q};
+}
+async function photon(q){
+  const u = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=37.6&lon=127.0&limit=5&bbox=126.35,36.90,127.90,38.30`;
+  const j = await timedJson(u) || {};
+  return (j.features||[]).filter((f) => f.properties.countrycode==='KR').map((f) => ({lat:f.geometry.coordinates[1], lon:f.geometry.coordinates[0], name:q, label:[f.properties.name, f.properties.street, f.properties.city || f.properties.county].filter(Boolean).join(', ')}));
+}
+function geoCacheGet(q){ try { return JSON.parse(localStorage.getItem('mp_geo') || '{}')[q.toLowerCase()] || null; } catch { return null; } }
+function geoCachePut(q, g){ try { const c = JSON.parse(localStorage.getItem('mp_geo') || '{}'); c[q.toLowerCase()] = g; const k = Object.keys(c); if (k.length > 100) delete c[k[0]]; localStorage.setItem('mp_geo', JSON.stringify(c)); } catch {} }
 async function geocode(q){
   q = q.trim(); if (!q) return null;
   const m = q.match(/^\s*(3\d\.\d+)\s*,\s*(12\d\.\d+)\s*$/); // "위도,경도"
   if (m) return {lat:+m[1], lon:+m[2], name:q};
+  const hit = geoCacheGet(q); if (hit) return {...hit, name:q};
+  const done = (g) => { const r = {lat:g.lat, lon:g.lon, label:g.label, name:q}; geoCachePut(q, r); return r; };
+  // 1) 카카오 (KAKAO_REST_API_KEY 등록 시) — 상호·건물명에 가장 정확
+  try { const k = await kakaoGeocode(q); if (k.length) return done(k[0]); } catch {}
+  // 2) OSM: 원문 + 띄어쓰기·대소문자·상호 앞뒤 순서 변형
   for (const v of addressVariants(q)) {
-    try { const r = await nominatim(v); if (r.length) return {...r[0], name:q}; } catch {}
+    try { const r = await nominatim(v); if (r.length) return done(r[0]); } catch {}
   }
-  try { const r = await photon(q); if (r.length) return {...r[0], name:q}; } catch {}
+  // 3) 지역명 + 업종 (예: 옥정 주변 영화관 중 CGV)
   const area = AREA_DICT.find((a) => a.k.some((k) => q.includes(k)));
-  if (area) return {lat:area.lat, lon:area.lon, name:q, label:`${area.name} (지역 중심 추정)`};
+  if (area) { try { const r = await nearbyBrandSearch(q, area); if (r) return done(r); } catch {} }
+  // 4) Photon
+  try { const r = await photon(q); if (r.length) return done(r[0]); } catch {}
+  // 5) 마지막 수단: 지역 중심 (정확하지 않음을 화면에 경고)
+  if (area) return {lat:area.lat, lon:area.lon, name:q, label:`${area.name} 중심 (정확한 위치 못 찾음)`, approx:true};
   return null;
 }
 async function reverseGeocode(lat, lon){
@@ -554,16 +609,57 @@ async function run(){
   } finally { btn.disabled = false; btn.textContent = '경로 분석'; }
 }
 
-async function fetchTransit(){
+// ODsay 경로는 하루 호출 한도가 있으므로 출발·도착별로 6시간 저장해 재사용.
+// 1분마다 하는 실시간 갱신은 저장된 경로를 POST로 보내 도착정보만 새로 받습니다 (ODsay 호출 0회).
+const ROUTE_TTL = 6 * 3600e3;
+const odKey = (o, d) => [o.lon, o.lat, d.lon, d.lat].map((v) => (+v).toFixed(4)).join(',');
+function routeCache(){ try { return JSON.parse(localStorage.getItem('mp_routes') || '{}'); } catch { return {}; } }
+function getCachedRoutes(k, anyAge){ const c = routeCache()[k]; return c && (anyAge || Date.now() - c.at < ROUTE_TTL) ? c : null; }
+function putCachedRoutes(k, routes){
+  const c = routeCache(); c[k] = {at: Date.now(), routes: routes.map((r) => ({...r, legs: r.legs.map(({live, ...l}) => l)}))};
+  const keys = Object.keys(c).sort((a, b) => c[b].at - c[a].at); keys.slice(15).forEach((x) => delete c[x]);
+  try { localStorage.setItem('mp_routes', JSON.stringify(c)); } catch {}
+}
+async function callApi(qs, routes){
+  try {
+    const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 15000);
+    const r = routes
+      ? await fetch(`/api/transit?${qs}`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({routes}), signal: ctrl.signal})
+      : await fetch(`/api/transit?${qs}`, {signal: ctrl.signal});
+    clearTimeout(tm);
+    if (r.ok && (r.headers.get('content-type')||'').includes('json')) return await r.json();
+  } catch {}
+  return null;
+}
+
+async function fetchTransit(refresh){
   const {origin:o, dest:d} = S;
   const qs = `sx=${o.lon.toFixed(6)}&sy=${o.lat.toFixed(6)}&ex=${d.lon.toFixed(6)}&ey=${d.lat.toFixed(6)}`;
   $('#selfCheck').href = `/api/transit?${qs}`; $('#selfCheck').textContent = `/api/transit?${qs}`;
+  const k = odKey(o, d);
   let data = null;
-  try {
-    const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 15000);
-    const r = await fetch(`/api/transit?${qs}`, {signal: ctrl.signal}); clearTimeout(tm);
-    if (r.ok && (r.headers.get('content-type')||'').includes('json')) data = await r.json();
-  } catch {}
+  if (refresh) {
+    // 자동 갱신: 지금 보고 있는 경로 1개만 실시간 도착정보 재조회 (API 사용량 절약)
+    if (!S.data?.routes?.length || S.data.demo || S.data.estimated) return;
+    const sel = S.data.routes.find((r) => r.id === S.selected) || S.data.routes[0];
+    const res = await callApi(qs + '&light=1', [{...sel, legs: sel.legs.map(({live, ...l}) => l)}]);
+    if (!res?.ok || !res.routes?.[0]) return; // 실패 시 기존 화면 유지
+    S.data.routes = S.data.routes.map((r) => r.id === sel.id ? res.routes[0] : r);
+    if (res.weather) S.data.weather = res.weather; if (res.traffic) S.data.traffic = res.traffic;
+    S.data.liveApiConnected = S.data.liveApiConnected || res.liveApiConnected;
+    S.fetchedAt = Date.now(); return;
+  }
+  const cached = getCachedRoutes(k);
+  if (cached) data = await callApi(qs, cached.routes);
+  else {
+    data = await callApi(qs);
+    if (data?.ok && data.routes?.length) putCachedRoutes(k, data.routes);
+    else if (data?.odsayQuota) {
+      // 한도 초과: 예전에 저장된 같은 경로가 있으면 그걸로 실시간만 갱신
+      const old = getCachedRoutes(k, true);
+      if (old) { const again = await callApi(qs, old.routes); if (again?.ok) { data = again; data.staleRoutes = old.at; } }
+    }
+  }
   S.fetchedAt = Date.now();
   if (data && data.ok && data.routes?.length) {
     // 서버 시각 기준으로 정렬 (클라이언트 시계 오차 보정)
@@ -611,7 +707,11 @@ function renderBanners(){
     b.push(`<div class="banner warn"><b>⚠ 막차 시간대입니다.</b> ${best?.lastTrainWarn ? '선택 경로에 <b>막차</b>가 포함되어 있습니다. 놓치면 대체 수단이 없습니다.' : '배차 간격이 길어 놓치면 대기가 크게 늘어납니다.'}</div>`);
   }
   if (S.mode === 'demo') b.push(`<div class="banner info"><b>데모 모드</b> — 서버 실시간 API가 연결되지 않아 양주역→압구정역 실측 환승 데이터(동대문 194m·162초, 충무로 계단 직결, 종로3가 118m·98초, 제기동 147번)로 배차 시뮬레이션 중입니다.${d.reason?`<br><span class="muted">${esc(d.reason)}</span>`:''}</div>`);
-  if (S.mode === 'est') b.push(`<div class="banner warn"><b>경로 API 미연동</b> — ${esc(d.reason)}. 직선거리 기반 대략 추정만 표시합니다. Vercel 배포 + ODSAY_API_KEY 등록 후 정확한 경로가 나옵니다.</div>`);
+  if (S.mode === 'est') b.push(/한도/.test(d.reason||'')
+    ? `<div class="banner warn"><b>⛔ 오늘 길찾기 사용량을 모두 썼어요</b> — ${esc(d.reason)}. 실시간 도착정보는 정상이지만 새 경로는 내일 다시 찾을 수 있어요. 아래는 직선거리 기반 대략 추정입니다. (한 번 찾은 경로는 6시간 동안 저장되어 다시 써도 사용량이 줄지 않아요)</div>`
+    : `<div class="banner warn"><b>경로 API 미연동</b> — ${esc(d.reason)}. 직선거리 기반 대략 추정만 표시합니다.</div>`);
+  if (d.staleRoutes) b.push(`<div class="banner info">오늘 길찾기 사용량을 다 써서 <b>${fmtHM(d.staleRoutes)}에 저장해 둔 경로</b>로 실시간 도착정보만 새로 계산했어요.</div>`);
+  if (S.dest?.approx || S.origin?.approx) b.push(`<div class="banner warn">⚠ <b>${esc((S.dest?.approx ? S.dest : S.origin).name)}</b>의 정확한 위치를 찾지 못해 <b>지역 중심</b>으로 계산했어요. 🗺 버튼으로 지도에서 직접 찍으면 정확해집니다.</div>`);
   if (S.mode === 'sim' && d.keys) { const miss = Object.entries(d.keys).filter(([,v])=>!v).map(([k])=>k); if (miss.length) b.push(`<div class="banner warn">실시간 도착 정보가 비어 배차 시뮬레이션으로 계산했습니다. 미등록 키: <b>${miss.join(', ')}</b> (신규 신청 후 10~30분은 빈 값이 올 수 있습니다)</div>`); }
   if (d.weather?.wet) b.push(`<div class="banner warn">☔ ${esc(d.weather.label)} 감지 — 도보 시간 +18%, 버스 소요 +22% 자동 보정 적용 중</div>`);
   const arrive = $('#optArrive').value;
@@ -787,13 +887,22 @@ setInterval(() => {
   $('#clock').textContent = fmtClock(Date.now());
 }, 1000);
 setInterval(() => { if (S.data) recompute(false); }, 15000);             // 15초마다 도미노 재계산
-setInterval(async () => {                                                 // 60초마다 실시간 재조회
-  if (S.data && (S.mode==='live' || S.mode==='sim') && document.visibilityState==='visible') { await fetchTransit(); recompute(false); }
-}, 60000);
+// 90초마다 선택 경로만 실시간 재조회. 20분간 조작이 없으면 멈춤 (음성 안내 중에는 계속)
+S.lastActive = Date.now();
+['click','keydown','touchstart'].forEach((ev) => document.addEventListener(ev, () => { S.lastActive = Date.now(); }, {passive:true}));
+setInterval(async () => {
+  const idle = Date.now() - S.lastActive > 20 * 60e3 && S.watchId == null;
+  if (S.data && (S.mode==='live' || S.mode==='sim') && document.visibilityState==='visible' && !idle) { await fetchTransit(true); recompute(false); }
+}, 90000);
 
 // ---------- 시작 ----------
 renderFavs();
-try { const last = JSON.parse(localStorage.getItem('mp_last') || 'null'); if (last?.o && last?.d) { setPoint('origin', last.o); setPoint('dest', last.d); } } catch {}
+try {
+  const last = JSON.parse(localStorage.getItem('mp_last') || 'null');
+  const good = (p) => p && !p.approx && !/추정|못 찾음/.test(p.label || '');
+  if (last?.o) good(last.o) ? setPoint('origin', last.o) : ($('#qOrigin').value = last.o.name);
+  if (last?.d) good(last.d) ? setPoint('dest', last.d) : ($('#qDest').value = last.d.name);
+} catch {}
 $('#btnGo').onclick = run;
 </script>
 </body>
