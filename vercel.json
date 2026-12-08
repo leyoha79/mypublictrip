@@ -1,0 +1,8 @@
+{
+  "functions": {
+    "api/transit.js": { "maxDuration": 20 }
+  },
+  "rewrites": [
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ]
+}
